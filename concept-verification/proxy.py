@@ -762,7 +762,7 @@ def transform_sse_blocks(
             block = _render_event(block, value)
         output.append(block + delimiter)
     # The flag reports the ACTUAL text edit only (order 041-a R5): a
-    # metadata-only extension (details opted in, no accepted edit)
+    # metadata-only extension (automatic details, no accepted edit)
     # changes wire bytes but is NOT an answer-text change; handler,
     # cache-validator and Content-Length decisions key off the actual
     # transformed bytes, not this flag.
@@ -2082,8 +2082,8 @@ def _unavailable_details_hook(
     output_index: object,
     content_index: object,
 ) -> dict[str, object]:
-    # The fixed content-free unavailable object for an opted-in
-    # request whose engine cannot prove the final edit mapping: the
+    # The fixed content-free unavailable object for a request whose
+    # engine cannot prove the final edit mapping: the
     # answer text, the review calls and every other wire decision are
     # unchanged (order 041-a, R2/R4).
     return repair_details.unavailable(
@@ -2092,13 +2092,13 @@ def _unavailable_details_hook(
 
 
 def _details_hook_for(
-    engine: object, details_on: int
-) -> Callable[[str, str, int | None, int | None], dict[str, object]] | None:
-    # Off (0): no hook, byte-identical legacy transform.  On (1): the
-    # engine's own once-per-request hook when it implements the
-    # optional ledger, else the fixed unavailable-object hook.
-    if not details_on:
-        return None
+    engine: object,
+) -> Callable[[str, str, int | None, int | None], dict[str, object]]:
+    # Automatic metadata (order 044-a): every supported safely
+    # completed 200 plain-answer response gets the engine's own
+    # once-per-request hook when it implements the optional ledger,
+    # else the fixed unavailable-object hook - independent of any
+    # request header, repair eligibility or accepted edits.
     take_details = getattr(engine, "take_repair_details", None)
     return take_details if callable(take_details) else _unavailable_details_hook
 
@@ -2296,28 +2296,13 @@ class _Handler(BaseHTTPRequestHandler):
                         )
                     )
                     return
-                # Order 041-a, R1: the per-request opt-in control
-                # header is decided after the existing
-                # admission/intake/contract precedence and before any
-                # main/review work: duplicates or any other value are
-                # a fixed content-free 400, never reflected.  The
-                # header itself is stripped from the upstream forward
-                # below, and absent/off behavior is byte-identical.
-                try:
-                    details_on = repair_details.parse_details_values(
-                        repair_details.details_header_values(
-                            list(self.headers.items())
-                        )
-                    )
-                except repair_details.DetailsHeaderError:
-                    self._deliver(
-                        lambda: self._send_error_json(
-                            400,
-                            "invalid_request",
-                            repair_details.REPAIR_DETAILS_HEADER_INVALID,
-                        )
-                    )
-                    return
+                # Order 044-a: the retired opt-in control header no
+                # longer activates or rejects anything - absence and
+                # any legacy value (0/1/empty/invalid/duplicate/case
+                # variants) are behavior-identical.  It is stripped
+                # case-insensitively from the upstream forward below
+                # on every route; metadata attachment is automatic
+                # for supported safely completed answers.
                 # One request-local cancellation scope begins AFTER the
                 # fully captured VALID ingress and BEFORE any main work
                 # (order 030-a, requirement 1): the exact accepted
@@ -2375,7 +2360,7 @@ class _Handler(BaseHTTPRequestHandler):
                             )
                         )
                         return
-                    details_hook = _details_hook_for(owner.engine, details_on)
+                    details_hook = _details_hook_for(owner.engine)
                     if contract.stream:
                         repaired, _ = transform_sse(
                             forwarded.body, owner.engine.repair, details_hook
@@ -2385,7 +2370,7 @@ class _Handler(BaseHTTPRequestHandler):
                             forwarded.body, owner.engine.repair, details_hook
                         )
                     # Drain the request-local final outcome (already
-                    # consumed by the hook when opted in) so no
+                    # consumed by the automatic hook) so no
                     # original/repaired text is retained across
                     # requests; metadata extraction above precedes the
                     # shared trace/usage drains below.
@@ -2564,7 +2549,6 @@ class _PassthroughHandler(_Handler):
         media_type: str,
         scope: request_lifecycle.CancellationScope,
         started: float,
-        details_on: int,
     ) -> bytes:
         owner = cast(ConceptProxy, self.server)
         # Malformed envelopes are opaque byte-identical passthrough.  A
@@ -2582,7 +2566,7 @@ class _PassthroughHandler(_Handler):
         except (ProxyError, ValueError, OverflowError, RecursionError):
             return raw
         owner.engine.begin_request(scope)
-        details_hook = _details_hook_for(owner.engine, details_on)
+        details_hook = _details_hook_for(owner.engine)
         if media_type == "application/json":
             repaired, _changed = transform_json(
                 raw, owner.engine.repair, details_hook
@@ -2592,8 +2576,8 @@ class _PassthroughHandler(_Handler):
                 raw, owner.engine.repair, details_hook
             )
         # Drain the request-local final outcome (already consumed by
-        # the hook when opted in) before the shared trace/usage
-        # drains; nothing text-bearing is retained across requests.
+        # the automatic hook) before the shared trace/usage drains;
+        # nothing text-bearing is retained across requests.
         _drain_repair_outcome(owner.engine)
         details = owner.engine.take_details()
         owner.write_traces(uuid.uuid4().hex, details, time.monotonic() - started)
@@ -2630,32 +2614,13 @@ class _PassthroughHandler(_Handler):
             if self._intake is not None and self._intake.release():
                 self._send_intake_error(408, "REQUEST_INTAKE_TIMEOUT")
                 return
-            # Order 041-a, R1: on the Responses route the opt-in
-            # control header is decided after the existing
-            # admission/intake precedence and before any main/review
-            # work (duplicates or any other value: fixed content-free
-            # 400, never reflected, zero main); on every other route it
-            # is only stripped from the relay below.
-            details_on = 0
-            if (
-                self.command == "POST"
-                and self.path.split("?", 1)[0] == "/v1/responses"
-            ):
-                try:
-                    details_on = repair_details.parse_details_values(
-                        repair_details.details_header_values(
-                            list(self.headers.items())
-                        )
-                    )
-                except repair_details.DetailsHeaderError:
-                    self._deliver(
-                        lambda: self._send_error_json(
-                            400,
-                            "invalid_request",
-                            repair_details.REPAIR_DETAILS_HEADER_INVALID,
-                        )
-                    )
-                    return
+            # Order 044-a: the retired opt-in control header no
+            # longer activates or rejects anything - absence and any
+            # legacy value (0/1/empty/invalid/duplicate/case
+            # variants) are behavior-identical.  It is stripped
+            # case-insensitively from the relay below on every route;
+            # metadata attachment is automatic for supported safely
+            # completed answers.
             scope = request_lifecycle.CancellationScope(self.connection)
             scope.start()
             cancelled = scope.cancelled
@@ -2890,9 +2855,7 @@ class _PassthroughHandler(_Handler):
                         scope.raise_if_cancelled()
                         if _sse_completed_ok(prefix):
                             owner.engine.begin_request(scope)
-                            details_hook = _details_hook_for(
-                                owner.engine, details_on
-                            )
+                            details_hook = _details_hook_for(owner.engine)
                             try:
                                 blocks_out, _changed = transform_sse_blocks(
                                     prefix,
@@ -2967,7 +2930,7 @@ class _PassthroughHandler(_Handler):
                     scope.raise_if_cancelled()
                     original = prefix
                     prefix = self._transform(
-                        prefix, media_type, scope, started, details_on
+                        prefix, media_type, scope, started
                     )
                     transformed = prefix != original
             elif (

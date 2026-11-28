@@ -150,9 +150,8 @@ The provider authenticates with `env_key` (an environment variable) or
 never printed, logged or written back, and an OAuth-only provider gets a fixed
 actionable explanation instead of an `auth.json` read. Configured
 `http_headers` are accepted with validation, but the client-owned
-`Authorization`, `Content-Type` and `X-LLM-Language-Repair-Details` headers
-cannot be overridden from configuration, and values containing CRLF are
-rejected.
+`Authorization` and `Content-Type` headers cannot be overridden from
+configuration, and values containing CRLF are rejected.
 
 ## Session
 
@@ -224,9 +223,8 @@ Original response was not provided.
 
 - Each turn is one `POST /v1/responses` with `store: false`, `stream: false`
   (buffered default) or `stream: true` (with `--stream`), the exact selected
-  model, `reasoning.effort`, the
-  `X-LLM-Language-Repair-Details: 1` header, and an in-memory text-only
-  history containing only successful user prompts and delivered assistant
+  model, `reasoning.effort`, and an in-memory text-only history containing
+  only successful user prompts and delivered assistant
   answers (reasoning, original text, extension metadata and failed or partial
   turns are never sent; there is no on-disk transcript, `previous_response_id`
   or session linkage, and no tools or catalog coding instructions).
@@ -237,13 +235,12 @@ Original response was not provided.
   higher effort does not imply support, and the client never fabricates
   thinking. Raw text and summary channels are kept distinct.
 - The original answer appears only when a deployed proxy returns a valid
-  `llm_language_repair` extension for the completed response and the
-  `X-LLM-Language-Repair-Details` request header survives any gateway in
-  between. There is no proxy startup switch to enable: this client opts in on
-  every request, and an old, unsupported or missing extension simply prints
-  the fixed missing-original message. The default (transparent) proxy accepts
-  `reasoning` on the main request; the legacy strict request validator does
-  not, so point this client at a normal/transparent deployment.
+  `llm_language_repair` extension for the completed response. The extension
+  is automatic on the proxy side (no request header or opt-in); an old,
+  unsupported or missing extension simply prints the fixed missing-original
+  message. The default (transparent) proxy accepts `reasoning` on the main
+  request; the legacy strict request validator does not, so point this
+  client at a normal/transparent deployment.
 - Credentials, raw headers, API error details and tracebacks are never
   echoed; failures are fixed, actionable, content-free messages. Selected
   settings such as the model name and effort are intentionally displayed.

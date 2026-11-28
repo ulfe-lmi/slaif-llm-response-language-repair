@@ -1,12 +1,13 @@
 """EXPERIMENTAL / CONCEPT VERIFICATION / NOT PRODUCTION CODE. Repair details.
 
-Pure, content-free support for the caller opt-in
-``X-LLM-Language-Repair-Details`` header (order 041-a, requirements
-1-4):
+Pure, content-free support for the automatic
+``llm_language_repair`` final-response metadata (order 041-a,
+requirements 2-4; order 044-a supersedes the caller opt-in):
 
-* header collection/parsing - absent or one trimmed ``0`` means off,
-  exactly one trimmed ``1`` means on, duplicates or any other value
-  reject with the fixed content-free label;
+* legacy header stripping - the retired opt-in
+  ``X-LLM-Language-Repair-Details`` header is removed case-insensitively
+  from every upstream forwarding route regardless of its
+  absence/value; it no longer activates or rejects anything;
 * strict construction of the ``llm_language_repair`` final-applied-edit
   metadata object from the engine's authoritative request-local final
   outcome (immutable original, final surviving edits, delivered
@@ -23,8 +24,8 @@ Pure, content-free support for the caller opt-in
   fixed unavailable object, never a partial original or edit list.
 
 No transport, no corpus access, no model call and no mutation of
-request state.  Ordinary validation failures only: caller control and
-MemoryError propagate untouched.
+request state.  Ordinary validation failures only: MemoryError
+propagates untouched.
 """
 
 from __future__ import annotations
@@ -32,7 +33,10 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-#: Private per-request control header (order 041-a, requirement 1).
+#: Retired opt-in control header (order 041-a, requirement 1; order
+#: 044-a removes its activation role): stripped case-insensitively on
+#: every upstream forwarding route; absence and any value are
+#: behavior-identical.
 DETAILS_HEADER = "X-LLM-Language-Repair-Details"
 _DETAILS_HEADER_LOWER = DETAILS_HEADER.lower()
 
@@ -40,8 +44,9 @@ _DETAILS_HEADER_LOWER = DETAILS_HEADER.lower()
 #: ``slaif_repair``).
 FIELD_NAME = "llm_language_repair"
 
-#: Fixed closed-set reasons (order 041-a, requirements 1 and 4).
-REPAIR_DETAILS_HEADER_INVALID = "REPAIR_DETAILS_HEADER_INVALID"
+#: Fixed closed-set unavailable reasons (order 041-a, requirement 4;
+#: order 044-a: a missing legacy header is never an unavailable
+#: reason).
 EDIT_MAPPING_UNAVAILABLE = "EDIT_MAPPING_UNAVAILABLE"
 DETAILS_TOO_LARGE = "DETAILS_TOO_LARGE"
 UPSTREAM_FIELD_COLLISION = "UPSTREAM_FIELD_COLLISION"
@@ -74,55 +79,13 @@ _MIN_STRUCTURE_BYTES = 64
 _MIN_STRUCTURE_PER_EDIT_BYTES = 64
 
 
-class DetailsHeaderError(ValueError):
-    """Fixed content-free rejection of the opt-in control header."""
-
-    def __init__(self) -> None:
-        super().__init__(REPAIR_DETAILS_HEADER_INVALID)
-        self.reason = REPAIR_DETAILS_HEADER_INVALID
-
-
-def details_header_values(pairs: Sequence[tuple[str, object]]) -> list[object]:
-    """Collect this header's values case-insensitively, preserving
-    duplicates (the duplicate itself is the rejection condition) and
-    returning them as untrusted values, unmodified."""
-    return [
-        value
-        for key, value in pairs
-        if type(key) is str and key.lower() == _DETAILS_HEADER_LOWER
-    ]
-
-
-def parse_details_values(values: Sequence[object]) -> int:
-    """Map the collected header values to 0 (off) or 1 (on).
-
-    Values are untrusted and pass through unmodified: only a str value
-    of exactly one trimmed ``0`` or ``1`` is recognized.  Absent or
-    exactly one trimmed ``0`` means off; exactly one trimmed ``1``
-    means on.  Two or more values, a non-string value, or a single
-    value that is not exactly ``0``/``1`` after trimming, raise the
-    fixed rejection; the untrusted value is never reflected.
-    """
-    if not values:
-        return 0
-    if len(values) != 1:
-        raise DetailsHeaderError()
-    value = values[0]
-    if type(value) is not str:
-        raise DetailsHeaderError()
-    trimmed = value.strip()
-    if trimmed == "1":
-        return 1
-    if trimmed == "0":
-        return 0
-    raise DetailsHeaderError()
-
-
 def remove_details_header(
     pairs: Sequence[tuple[str, str]],
 ) -> list[tuple[str, str]]:
-    """Return the forwarding pairs with every case-insensitive control
-    header removed; all other pairs are preserved untouched."""
+    """Return the forwarding pairs with every case-insensitive legacy
+    opt-in header removed; all other pairs are preserved untouched
+    (order 044-a: the header is stripped on ALL upstream forwarding
+    routes and never reviewer/history/logs)."""
     return [
         (key, value)
         for key, value in pairs
@@ -277,12 +240,12 @@ def attach(envelope: dict[str, object], extension: dict[str, object]) -> None:
     """Reserve the response-root field on one completed response
     object (JSON root; SSE terminal ``response.completed`` response).
 
-    An opted-in response that ALREADY carries a root
-    ``llm_language_repair`` value carries untrusted upstream data: the
-    field is replaced by the fixed collision object.  Otherwise the
-    proxy-authored extension is added.  Only the response root is ever
-    touched - same-named user data anywhere else is never removed or
-    rewritten (order 041-a, R4).
+    A response that ALREADY carries a root ``llm_language_repair``
+    value carries untrusted upstream data: the field is replaced by
+    the fixed collision object.  Otherwise the proxy-authored
+    extension is added.  Only the response root is ever touched -
+    same-named user data anywhere else is never removed or rewritten
+    (order 041-a, R4; order 044-a: automatic, no opt-in).
     """
     if FIELD_NAME in envelope:
         envelope[FIELD_NAME] = collision()

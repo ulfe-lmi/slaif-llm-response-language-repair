@@ -16,14 +16,14 @@
    "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
   },
   "ARCHITECTURE-for-agents.md": {
-   "bytes": 19985,
+   "bytes": 19996,
    "class": "generated",
-   "sha256": "cec7d29a7345d450d1b04543f4d5d94f9a60a056a7bf6179f173c03cee2e352e"
+   "sha256": "a4ff4122484758f23cea131b282ce594a9cde706cc1fba4151c08614243b9e9d"
   },
   "ARCHITECTURE.md": {
-   "bytes": 74822,
+   "bytes": 78655,
    "class": "immutable",
-   "sha256": "2f1a61d5488fc430a29b4e0e195582c07b95936762d3b86e28eafc1327c26fa1"
+   "sha256": "eb09646c45055cf442c30b061967dbaa9e3e22989ad09b9d867bc5947daa4610"
   },
   "CRITICAL.md": {
    "bytes": 10684,
@@ -31,9 +31,9 @@
    "sha256": "a9ea5fa5db2affabf0f85710f41e37e73b108c0236a58b7efb9c17cb36a07e9e"
   },
   "INSTALL.md": {
-   "bytes": 29036,
+   "bytes": 28391,
    "class": "generated",
-   "sha256": "17a1bc7b3c50c6b5756b410eea7d593408d2035bedfa7e1162cdd95f8ccac581"
+   "sha256": "a0bf01a9800ab5fa6b84cdd8450a68d211ee07e71f890c33e5e5ae5c95a6747b"
   },
   "LICENSE": {
    "bytes": 11357,
@@ -51,14 +51,14 @@
    "sha256": "d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0"
   },
   "QUICKSTART.md": {
-   "bytes": 4433,
+   "bytes": 4519,
    "class": "generated",
-   "sha256": "0eb82765bddbda38a5c030abd19757003b7659b8d97cf4562b1b9d67db32b862"
+   "sha256": "ea329c0a543ac2318a1ae96a7d960a8af78af84af016a3d86a6599ce18d19000"
   },
   "README.md": {
-   "bytes": 6777,
+   "bytes": 6848,
    "class": "generated",
-   "sha256": "abb7107879585e8913af139487fd307f16697f8714359c511cb149cb2f12c23b"
+   "sha256": "96b9899254b6d1c7d0b14d822a0bbb2ebc7a7592ec38777ab2171b258a15e6ac"
   },
   "SECURITY.md": {
    "bytes": 2266,
@@ -423,17 +423,17 @@
   "oap/governance/CONTEXT-BUDGET.md": {
    "bytes": 1253,
    "class": "generated",
-   "sha256": "d1089916565468f2d909429c127754acb591b047ee8c447383a99bacf25e3774"
+   "sha256": "b4969104d1a9ec7de7e5534eab3e8d0e9d3b780889ef7a18b2c0c142931074a0"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 71781,
+   "bytes": 72019,
    "class": "generated",
-   "sha256": "d600b7f3b189eef055b884d785f5d9207a3acdca1a80a9ee201a3a25e2501a2d"
+   "sha256": "7c97e9ce014e92323b0e295fbc9807fe173ad5ee386d45e6097978fc3cba4768"
   },
   "oap/governance/MANIFEST.json": {
-   "bytes": 76088,
+   "bytes": 76315,
    "class": "generated",
-   "sha256": "9e13afc0a1b01cedfa03358a2a2679113c7131acbddc468e99221f8b6f4776e3"
+   "sha256": "879690b4f7903bd38719eb9379e1e958f19b5356bc20dfdb960ede2a6128faa1"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,
@@ -891,9 +891,9 @@
    "bytes": 7522
   },
   "docs/PROXY-CHAINING.md": {
-   "bytes": 6182,
+   "bytes": 6073,
    "class": "generated",
-   "sha256": "0179c0fd1de87914d90844f3412f29f00b6aba5c6d60186398c87fb152d7c220"
+   "sha256": "6c96d751a86ab47f749222dcd9d074295861c8c251c63f2a08bcc57cd21bd913"
   },
   "oap/tests/test_repository_rename.py": {
    "class": "generated",

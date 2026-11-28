@@ -73,7 +73,6 @@ from openai import (
 from openai.types.responses import Response, ResponseOutputMessage, ResponseOutputText
 from pydantic import ValidationError as PydanticValidationError
 
-REPAIR_DETAILS_HEADER = "X-LLM-Language-Repair-Details"
 MISSING_ORIGINAL_MESSAGE = "Original response was not provided."
 CONVENTIONAL_EFFORTS: tuple[str, ...] = ("minimal", "low", "medium", "high")
 FIXED_UNAVAILABLE_REASONS = frozenset(
@@ -85,7 +84,7 @@ FIXED_UNAVAILABLE_REASONS = frozenset(
 KNOWN_ENDPOINT_FAILURE_CODES = frozenset({"responses_stream_event_not_supported"})
 HEADER_TOKEN_CHARS = frozenset("!#$%&'*+-.^_`|~")
 CLIENT_OWNED_HEADERS = frozenset(
-    {"authorization", "content-type", REPAIR_DETAILS_HEADER.lower()}
+    {"authorization", "content-type"}
 )
 DEFAULT_TIMEOUT_SECONDS = 900.0
 
@@ -949,8 +948,9 @@ def _request_kwargs(
 ) -> dict[str, Any]:
     """The exact request: one main call per prompt, the delivered-only
     history, store disabled, the selected reasoning effort, and the
-    client-owned details header.  No tools, conversation, metadata or
-    retry semantics are added."""
+    llm_language_repair extension is automatic on the proxy side (order
+    044-a); the client sends no opt-in header.  No tools, conversation,
+    metadata or retry semantics are added."""
     kwargs: dict[str, Any] = {
         "model": session.wire_model(),
         "input": [*session.history, _user_message(user_text)],
@@ -1012,7 +1012,6 @@ def send_once(session: Session, resolved: Resolved, user_text: str, stream: bool
         # client-owned framing and credentials winning regardless.
         if name.lower() not in CLIENT_OWNED_HEADERS:
             headers[name] = value
-    headers[REPAIR_DETAILS_HEADER] = "1"
     # One owned SDK client per request: explicit zero retries, finite
     # timeout, and a redirect-refusing transport (the bearer token and the
     # conversation must never be resent to a different origin).

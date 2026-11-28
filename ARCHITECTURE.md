@@ -2,14 +2,14 @@
 
 | | |
 | --- | --- |
-| Revision | 2.4, 2026-11-27 — current runnable architecture |
-| Prior revision | 2.3, SHA-256 `3c7b9a734e2b9773480ea4b9f54ebeb8de36aa2e90c326a696ec3e0b829732a2` |
-| Authorized base | `0c9c5dc848f82044e7dcace9a0405e88cdcc8f6d` |
+| Revision | 2.5, 2026-11-28 — current runnable architecture |
+| Prior revision | 2.4, SHA-256 `2f1a61d5488fc430a29b4e0e195582c07b95936762d3b86e28eafc1327c26fa1` |
+| Authorized base | `5ad785987f7936b4eec129aaec6fd525856b1419` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.4 is the current revision: on the 2.3 configurable length-scaled review it adds the **opt-in original-answer and applied-edit details** — a private request header `X-LLM-Language-Repair-Details` (absent or one trimmed `0` off; one trimmed `1` on; duplicates or other values a fixed content-free `400` `REPAIR_DETAILS_HEADER_INVALID` on `POST /v1/responses` only, zero main work) that, on a supported completed `200` plain-answer response, adds exactly one root field `llm_language_repair` carrying the exact final original and delivered Unicode code-point coordinates of the actually applied edits, with fixed small `unavailable` objects (fixed reasons) for unavailable proof, size overflow or a reserved-field collision; the header is stripped from all upstream forwarding and never reaches the reviewer, and the extension is capped at 1,048,576 serialized bytes and never enters main history. The exact contract is in [§13.1](#131-opt-in-original-answer-and-applied-edit-details), the header failure row in [§5.2](#52-failure-and-error-contract), and the full change record in [§18.6](#186-current-revision-24-2026-11-27).
+Revision 2.5 is the current revision: on the 2.4 details contract it makes the **original-answer and applied-edit details automatic** — no request header, opt-in or configuration switch decides them, and the legacy `X-LLM-Language-Repair-Details` request header is no longer parsed or validated but is stripped case-insensitively from all upstream forwarding regardless of presence or value (absent, `0`, `1`, invalid, duplicate or case variants all behave identically and can no longer produce `400 REPAIR_DETAILS_HEADER_INVALID`). On a supported completed `200` plain-answer response — the JSON response root or the terminal `response.completed` response object, once — the proxy adds exactly one root field `llm_language_repair` carrying the exact final original and delivered Unicode code-point coordinates of the actually applied edits (no correction means the exact original text and empty `edits`), with fixed small `unavailable` objects (fixed reasons) for unavailable proof, size overflow or a reserved-field collision; the extension is capped at 1,048,576 serialized bytes and never enters main history. The exact contract is in [§13.1](#131-original-answer-and-applied-edit-details-automatic) and the full change record in [§18.7](#187-current-revision-25-2026-11-28).
 
 The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (default 1,024: 0 for empty, ≤32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained unchanged, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 additive metadata change under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
@@ -159,7 +159,7 @@ modules below are the current runtime boundaries in `concept-verification/`:
 | Corpus | `runtime_corpus.py` | A strictly read-only index handle, opened only after the completed answer is admitted to analysis and closed on every path |
 | Review | `review_policy.py`, `batch_review.py`, `qwen_client.py`, `review_transport.py` | The immutable per-instance review policy (loaded once before listener/model/corpus work), the batch-v1 body and the sequential fresh batch requests (owned child/IPC transport carrying the configured caps); never writes files or mutates conversation state |
 | Acceptance and patch | `runtime_acceptance.py`, `composed_validation.py`, `repair.py` | Strict lexical acceptance, composed group recheck, exact patch |
-| Details | `repair_details.py` | The §13.1 opt-in contract: header values, the exact final-edit ledger proof (composition, arithmetic offsets, delivered-slice recheck), bounded size construction and the single root field; pure module, no I/O or state |
+| Details | `repair_details.py` | The §13.1 automatic contract: the exact final-edit ledger proof (composition, arithmetic offsets, delivered-slice recheck), bounded size construction, the fixed unavailable objects and the single root field; pure module, no I/O or state |
 | Delivery | handler worker in `proxy.py` | The final response under the delivery budget; the only place that turns a cancellation into the quiet abort |
 
 Each phase owns its own bounded resources (owned child processes, sockets,
@@ -211,7 +211,7 @@ flowchart TD
     p["Eligibility, Pandoc spans,<br/>bounded detection"]
     r["Sequential isolated review batches<br/>fresh strict-JSON, ≤B calls"]
     a["Strict acceptance<br/>and composed validation"]
-    d["Exact patch, logprobs removed,<br/>opt-in details once at delivery (§13.1),<br/>bounded delivery<br/>(stream: tail after sent prefix, details terminal-only)"]
+    d["Exact patch, logprobs removed,<br/>automatic details once at delivery (§13.1),<br/>bounded delivery<br/>(stream: tail after sent prefix, details terminal-only)"]
 
     v --> f --> c
     c -->|yes| p
@@ -308,7 +308,7 @@ this eligibility check — it never gates, enables or changes repair (§13).
 | Intake (transparent) | Absent `Content-Length` without `Transfer-Encoding` | accepted as an empty body | none |
 | Intake | Intake deadline expired mid-read | bounded best-effort `408` `REQUEST_INTAKE_TIMEOUT` | none |
 | Request contract (strict mode) | Unsupported capability or invalid request | `400` `invalid_request` + bounded reason | none; transparent mode relays non-eligible traffic |
-| Details header (both modes) | On `POST /v1/responses`, two or more `X-LLM-Language-Repair-Details` headers or a value other than one trimmed `0`/`1` (after admission, intake and contract precedence) | fixed content-free `400` `REPAIR_DETAILS_HEADER_INVALID`; value never reflected | none (before any main work); every other route strips the header without validating |
+| Details header (both modes) | none — `X-LLM-Language-Repair-Details` is never parsed or validated; it is stripped case-insensitively from all upstream forwarding regardless of presence or value (absent, one or many, `0`/`1`/empty/invalid/duplicate, case variants all identical; no `400` on any value) | — (no wire effect; the §13.1 details are automatic on supported completed `200` answers with or without the header) | — (no main-work gate) |
 | Main hop (both modes) | Upstream/setup/header/capture failure; a body that ends short of its declared length, detected inside the bounded capture before emission | `502` upstream protocol error before the response is emitted; for `stream: true` after emission starts, the §5.3 quiet-close contract | main attempted, no repair |
 | Main hop (strict mode) | 200 mode mismatch (declared `stream` versus observed content type); incomplete SSE without terminal; malformed main JSON (invalid UTF-8, duplicate keys, nonfinite numbers, non-object); over-limit body | `502` (`RESPONSE_MODE_MISMATCH` on mode mismatch) | main attempted or complete, no repair; transparent instead uses the actual content type, delivers the §5.3 tail, passes a malformed envelope through byte-identical and falls back to bounded raw passthrough |
 | Repair | Technical optional-stage failure (Pandoc, evidence, batch, transport); one rejected proposal is simply not applied | completed original for whole-pass failures; surviving edits delivered otherwise | main complete |
@@ -386,10 +386,10 @@ buffered tail then goes out under one fresh delivery deadline anchored at its
 emission, and client cancellation aborts request-owned work without starting
 a new review.
 
-The §13.1 opt-in details are never part of the forwarded prefix and are
-never forwarded early: they appear exactly once, in the terminal
+The §13.1 details are automatic and are never part of the forwarded prefix
+and never forwarded early: they appear exactly once, in the terminal
 `response.completed` event only, as part of the tail transform, and every
-prefix frame stays frame-identical to the no-header output.
+prefix frame stays frame-identical to the extension-free output.
 
 ## 6. Text, spans and the Pandoc original mapping
 
@@ -726,18 +726,18 @@ delivered. A metadata-only removal never sets the changed/text-edit flag. The
 request-side capability restriction is unchanged: a request `logprobs` or
 `include` key is rejected `400 REQUEST_UNSUPPORTED` before any forward.
 
-### 13.1 Opt-in original answer and applied-edit details
+### 13.1 Original answer and applied-edit details (automatic)
 
-Default off. A client opts in per request with the private control header
-`X-LLM-Language-Repair-Details`: absent or exactly one trimmed `0` is off;
-exactly one trimmed `1` is on; two or more headers, or any other value, is a
-fixed content-free `400` `REPAIR_DETAILS_HEADER_INVALID` on
-`POST /v1/responses` only (after admission, intake and contract precedence,
-before any main work; the value is never reflected). On every other route the
-header is stripped without being validated and the route relays exactly as
-before. The header is matched case-insensitively and is stripped from **all**
-upstream forwarding, including transparent non-Responses routes; it is never
-sent to the reviewer, never logged, and never reaches main history.
+The details are **automatic**: no request header, opt-in or configuration
+switch decides them, and they make no extra model call. The legacy
+`X-LLM-Language-Repair-Details` request header is no longer parsed or
+validated: it is stripped case-insensitively from **all** upstream forwarding
+routes, including `POST /v1/responses` and transparent non-Responses routes,
+regardless of presence or value (absent, exactly one `0` or `1`, any other
+value, duplicates or case variants all behave identically and can no longer
+produce `400 REPAIR_DETAILS_HEADER_INVALID` or suppress the details). The
+header is never sent to the reviewer, never logged, and never reaches main
+history.
 
 On a supported completed `200` plain-answer response — the JSON response
 root, or the `response` object of the terminal `response.completed` event of a
@@ -996,4 +996,16 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Classification | D0 additive final-response metadata under explicit owner product decisions |
 | Scope | §5 lifecycle delivery node and §5.2 details-header failure row; §5.3 terminal-only note; new §13.1 opt-in details contract; new revision record; no change to repair, parser, protection or budget policy, existing logprobs/other-metadata handling, exact-original spans, strict acceptance, composed validation, admission, protected resources or main history |
 | Semantic delta | One private opt-in request header `X-LLM-Language-Repair-Details` (absent or one trimmed `0` off; one trimmed `1` on; duplicates or other values a fixed content-free `400` `REPAIR_DETAILS_HEADER_INVALID` on `POST /v1/responses` only after admission/intake/contract precedence, zero main work; case-insensitive; stripped from all upstream forwarding including transparent non-Responses routes without validating them; never to the reviewer, never logged, never in main history). On a supported completed 200 plain-answer response (JSON response root or the terminal `response.completed` response object, once) exactly one root field `llm_language_repair` ({version 1, status "complete", offset_unit "unicode_codepoints", output_index, content_index, original_text, edits[] of {original_start, original_end, repaired_start, repaired_end, replacement}}) carries the exact final original and delivered Unicode code-point coordinates of the actually applied edits — final applied corrections only (post acceptance, conflict rollback and composed validation); no correction means the exact original text and `edits: []`. Unavailable exact proof, a serialized extension over 1,048,576 UTF-8 bytes (checked in the worst `ensure_ascii` mode via cheap definite-overflow lower bounds before duplicating the original/edit list, then exact serialized measurement), or an already-present upstream root field of the reserved name (replaced) deliver the same small fixed object with status "unavailable" and exactly one fixed content-free reason `EDIT_MAPPING_UNAVAILABLE` / `DETAILS_TOO_LARGE` / `UPSTREAM_FIELD_COLLISION`; no partial or truncated original or edit list. Unsupported, non-completed, non-200, malformed, structured, stored or over-capture-fallback responses receive no proxy-authored field and retain existing semantics (an unknown upstream field by that name may already be present untouched; defined `logprobs` removal still applies). The extension is presentation metadata: it never changes the repair decision, delivered answer, review eligibility, usage accounting or any existing bound, makes no extra model call, contains no reasoning, prompts, corpus evidence or rejected text, and is not added to main history. Codex compatibility is a source-backed expectation at the pinned official `rust-v0.172.0` parser (completed-response field selection without `deny_unknown_fields`), with installed-binary and gateway E2E recorded NOT RUN; actual product HTTP proof and actual pinned-source parser proof are separate evidence layers |
+| Projections | Compact architecture, distillation map, manifest and generated-file identities synchronized in the same PR against the trusted accepted base |
+
+### 18.7 Current revision (2.5, 2026-11-28)
+
+| Field | Value |
+| --- | --- |
+| Prior revision | 2.4, SHA-256 `2f1a61d5488fc430a29b4e0e195582c07b95936762d3b86e28eafc1327c26fa1` |
+| Accepted base | `5ad785987f7936b4eec129aaec6fd525856b1419` |
+| Authorization | Order 044-a (pinned immutable), explicit owner 2026-11-28 decision that the proxy should return the original-answer and applied-edit details in any case, removing the 2.4 request opt-in |
+| Classification | D0 automatic final-response metadata under explicit owner product decision |
+| Scope | Header table and opening revision paragraph; §4 module table details row and §5 lifecycle diagram delivery node; §5.2 details-header row (failure row replaced by the strip-only note); §5.3 terminal-only note; §13.1 title and opt-in paragraph; new revision record; no change to the extension schema, coordinate units, final-outcome ledger, size cap, unavailable objects, unsupported/non-200/incomplete/malformed/structured/stored/over-capture-fallback/cancellation boundaries, logprobs policy, repair, parser, protection, budgets or main history |
+| Semantic delta | The original-answer and applied-edit details are now automatic on every supported safely completed 200 plain-answer response — the JSON response root or the terminal `response.completed` response object, exactly once — regardless of header presence or value, repair eligibility, reviewer calls or accepted edits: zero eligible targets, zero review or zero edits still deliver the exact original text with `edits: []`, and accepted edits deliver only the final surviving spans in original/delivered half-open Unicode code-point coordinates from the authoritative request-local final ledger (no reconstruction from diffs, substrings, candidates or traces). The legacy `X-LLM-Language-Repair-Details` request header is retired: there is no `details_on` flag, no parsing or validation, and no `400 REPAIR_DETAILS_HEADER_INVALID` for any value (absent, one or many, `0`/`1`/empty/invalid/duplicate, case variants — all identical); the header is stripped case-insensitively from ALL upstream forwarding routes, including transparent non-Responses routes, and never reaches the reviewer, history or logs. Unchanged: the exact schema (version 1, status "complete", offset_unit "unicode_codepoints", output_index, content_index, original_text, final edits[] of {original_start, original_end, repaired_start, repaired_end, replacement}), the sorted disjoint non-identity span invariants with exact composition and delivered-slice recheck, the 1,048,576 worst-ASCII cap (cheap definite-overflow lower bounds before duplicating the original/edit list, then exact serialized measurement), the fixed `EDIT_MAPPING_UNAVAILABLE` / `DETAILS_TOO_LARGE` / `UPSTREAM_FIELD_COLLISION` unavailable objects with no partial or truncated original or edit list, the legacy injected engine lacking authoritative outcome returning fixed unavailable rather than fabricated edits, the no-proxy-field semantics for unsupported, non-completed, non-200, malformed, structured, stored and over-capture-fallback responses (cancellation keeps its existing quiet-abort semantics: no invented terminal event, original or completion), and the presentation-only properties (no extra model call, no reasoning/prompts/corpus evidence/rejected text, never in main history, never in a prefix frame). A missing opt-in is no longer a concept and can never be an unavailable reason |
 | Projections | Compact architecture, distillation map, manifest and generated-file identities synchronized in the same PR against the trusted accepted base |

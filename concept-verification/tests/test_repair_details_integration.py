@@ -1,8 +1,14 @@
 """EXPERIMENTAL / CONCEPT VERIFICATION / NOT PRODUCTION CODE.
 
-041-a secondary real-HTTP integration regressions (order 041-a,
-requirement 6): the caller opt-in X-LLM-Language-Repair-Details: 1
-and the exact root llm_language_repair final-response metadata.
+041-a secondary real-HTTP integration regressions, updated by
+order 044-a (automatic repair details): the exact root
+llm_language_repair final-response metadata is now AUTOMATIC -
+every supported safely completed 200 plain-answer JSON response
+and terminal SSE response.completed response carries it (zero
+review/zero edit included) - and the retired
+X-LLM-Language-Repair-Details opt-in header no longer activates or
+rejects anything; it is only stripped case-insensitively from
+every upstream forward.
 
 Black-box real-HTTP regressions against the actual runnable chain
 (strict handler mode first, transparent/SSE added as the file
@@ -16,15 +22,13 @@ transport child -> fake main upstream and fake reviewer endpoint,
 both synthetic loopback servers OUTSIDE those boundaries.  No live
 model calls: synthetic text only, fake keys only.
 
-EXPECTED_ACCEPTED_BASE_FAILURES: on the accepted base (no
-extension) the OPTED-IN positive cases fail at the actual HTTP
-response boundary - the root llm_language_repair object is absent
-from an otherwise fully successful repaired completed-200 answer -
-which is the ordered old-baseline evidence (root proof:
-root-041-old-baseline.json/log in the 041 workorder directory),
-distinct from fixture or import failures.  The off/absent cases
-prove unchanged prior behavior: they PASS on the accepted base and
-must keep passing after the implementation.
+Historical 041-a baseline evidence (root-041-old-baseline.json/log
+in the 041 workorder directory) proved the pre-041 absence at the
+actual HTTP response boundary: the root llm_language_repair object
+was absent from an otherwise fully successful repaired
+completed-200 answer, distinct from fixture or import failures.
+The legacy header-value cases (absent/0/invalid/duplicate/case
+variants) now prove the 044-a behavior-identity contract instead.
 """
 
 from __future__ import annotations
@@ -101,9 +105,12 @@ from tests.test_scaled_review_integration import (  # noqa: E402
 _U1 = {"input_tokens": 11, "output_tokens": 17, "total_tokens": 28}
 _U2 = {"input_tokens": 13, "output_tokens": 19, "total_tokens": 32}
 
-# The private opt-in control header (order 041-a, requirement 1):
-# exactly one trimmed "1" means on; absent or one value "0" means
-# off; anything else (or duplicates) is a fixed pre-main rejection.
+# The retired private control header (order 041-a, requirement 1;
+# superseded by order 044-a): it no longer activates or rejects
+# anything - absent or any legacy value (0/1/empty/invalid/
+# duplicate/case variants) is behavior-identical - and it is only
+# stripped case-insensitively from the upstream forward.  The raw
+# fixtures keep sending it to prove both contracts.
 _DETAILS_HEADER = "X-LLM-Language-Repair-Details"
 
 # The fixed root field name selected by the owner (never
@@ -112,12 +119,15 @@ _FIELD = "llm_language_repair"
 
 
 def _post_details_request(
-    client: socket.socket, body: bytes, values: list[str]
+    client: socket.socket,
+    body: bytes,
+    values: list[str],
+    name: str = _DETAILS_HEADER,
 ) -> None:
     """One raw client POST of the nonstreaming contract body with an
     explicit (possibly empty, possibly repeated) control-header
     list.  The raw line construction is the fixture's own: header
-    casing and repetition are exactly what the test says."""
+    name casing and repetition are exactly what the test says."""
     head = (
         b"POST /v1/responses HTTP/1.1\r\n"
         b"Host: 127.0.0.1\r\n"
@@ -125,7 +135,7 @@ def _post_details_request(
     )
     for value in values:
         head += (
-            _DETAILS_HEADER.encode("ascii")
+            name.encode("ascii")
             + b": "
             + value.encode("ascii")
             + b"\r\n"
@@ -141,9 +151,12 @@ def _strict_exchange_details(
     harness: _Harness,
     values: list[str] | None = None,
     body: bytes | None = None,
+    name: str = _DETAILS_HEADER,
 ) -> tuple[int, dict[str, str], bytes]:
     """One real client POST through the owned strict proxy with the
-    exact control-header list; returns the response triple."""
+    exact (possibly empty, possibly repeated, possibly differently
+    cased) legacy control-header list; returns the response
+    triple."""
     client = socket.create_connection(
         ("127.0.0.1", harness.proxy_server.server_port), timeout=20
     )
@@ -152,6 +165,7 @@ def _strict_exchange_details(
             client,
             body if body is not None else _contract_body(False),
             values if values is not None else [],
+            name,
         )
         return _read_http_response(client)
     finally:
@@ -661,15 +675,17 @@ class _DetailsCase(unittest.TestCase):
 
 class DetailsBaselinePositiveTests(_DetailsCase):
     """The focused positive expected-extension request (order 041-a
-    verification prerequisite): the smallest opted-in single-edit
-    answer through the actual strict HTTP chain.
+    verification prerequisite): the smallest single-edit answer
+    through the actual strict HTTP chain (legacy "1" header sent
+    for behavior-identity; order 044-a: automatic regardless).
 
-    EXPECTED ACCEPTED BASE FAILURE: the repaired completed-200
-    response carries NO root llm_language_repair at all - the
-    failure is the missing extension at the actual HTTP response
-    boundary, with the real chain (one actual main forward, one
-    actual review attempt, real CPU acceptance, real patcher)
-    otherwise fully successful.  Not a fixture or import failure.
+    Historical 041-a baseline evidence: on the pre-041 base the
+    repaired completed-200 response carried NO root
+    llm_language_repair at all - the failure was the missing
+    extension at the actual HTTP response boundary, with the real
+    chain (one actual main forward, one actual review attempt, real
+    CPU acceptance, real patcher) otherwise fully successful.  Not
+    a fixture or import failure.
     """
 
     def test_opted_in_single_edit_json_exact_schema(self) -> None:
@@ -726,26 +742,39 @@ class DetailsBaselinePositiveTests(_DetailsCase):
 
 
 class DetailsHeaderMatrixTests(_DetailsCase):
-    """Opt-in negotiation and unchanged prior behavior (order 041-a,
-    requirement 1/6).  Absent and zero values are OFF: exactly the
-    prior behavior, no extension, no header side effect on the main
-    request.  These cases PASS on the accepted base and must keep
-    passing after the implementation."""
+    """Retired-header behavior identity (order 044-a, requirement
+    1): the legacy control header no longer activates or rejects
+    anything.  Absent and legacy values are behavior-identical:
+    the exact automatic extension, the repaired answer, and a main
+    forward that carries no control header.  EXPECTED 044-a
+    BOUNDARY FAILURE on the accepted base: that base has no
+    extension at all when the header is absent or "0"."""
 
-    def test_header_absent_exact_prior_behavior(self) -> None:
+    def test_header_absent_automatic_complete(self) -> None:
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, [])
         self.assertEqual(status, 200)
         envelope = json.loads(body.decode("utf-8"))
-        # The actual repair happens; the old client sees exactly the
-        # prior behavior: no extension anywhere.
+        # The actual repair happens and the extension is present
+        # WITHOUT any control header: complete, exact original,
+        # exact edits.
         self.assertEqual(
             envelope["output"][0]["content"][0]["text"],
             _expected_repaired(answer),
         )
-        self.assertNotIn(_FIELD, envelope)
+        spans = _find_spans(answer, _TARGET)
+        self.assertEqual(len(spans), 2)
+        delta = len(_REPLACEMENT) - len(_TARGET)
+        edits = [
+            _expected_edit(s, e, _REPLACEMENT, [delta] * i)
+            for i, (s, e) in enumerate(spans)
+        ]
+        self.assertEqual(
+            envelope.get(_FIELD),
+            _complete_details(answer, 0, 0, edits),
+        )
         # The main request carries no control header and no new
         # body field: the ordinary contract body, byte-identical.
         self.assertEqual(len(harness.main_requests), 1)
@@ -754,28 +783,40 @@ class DetailsHeaderMatrixTests(_DetailsCase):
             self.assertNotEqual(key.lower(), _DETAILS_HEADER.lower())
         self.assertEqual(request["body"], _contract_body(False))
 
-    def test_header_zero_value_means_off(self) -> None:
+    def test_header_zero_value_behavior_identical(self) -> None:
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, ["0"])
         self.assertEqual(status, 200)
         envelope = json.loads(body.decode("utf-8"))
-        # One value "0" is off: identical to the absent-header
+        # The legacy "0" value no longer means off: the exact
+        # automatic extension, identical to the absent-header
         # behavior.
         self.assertEqual(
             envelope["output"][0]["content"][0]["text"],
             _expected_repaired(answer),
         )
-        self.assertNotIn(_FIELD, envelope)
+        spans = _find_spans(answer, _TARGET)
+        self.assertEqual(len(spans), 2)
+        delta = len(_REPLACEMENT) - len(_TARGET)
+        edits = [
+            _expected_edit(s, e, _REPLACEMENT, [delta] * i)
+            for i, (s, e) in enumerate(spans)
+        ]
+        self.assertEqual(
+            envelope.get(_FIELD),
+            _complete_details(answer, 0, 0, edits),
+        )
         self.assertEqual(len(harness.main_requests), 1)
         for key in harness.main_requests[0]["headers"]:
             self.assertNotEqual(key.lower(), _DETAILS_HEADER.lower())
 
 
 class DetailsJsonContentTests(_DetailsCase):
-    """Exact content of the extension for supported opted-in
-    completed plain-answer JSON (order 041-a, requirement 2/6)."""
+    """Exact content of the automatic extension for supported
+    completed plain-answer JSON (order 041-a, requirement 2/6;
+    order 044-a: attached without any control header)."""
 
     def test_opted_in_clean_answer_zero_edits_exact_original(self) -> None:
         # No correction means exact original_text plus empty edits -
@@ -814,110 +855,143 @@ class DetailsJsonContentTests(_DetailsCase):
         )
 
 
-class DetailsHeaderMatrixRejectionTests(_DetailsCase):
-    """Invalid and duplicate control-header values are fixed
-    content-free 400 rejections BEFORE any main/review work
-    (order 041-a, requirement 1).  EXPECTED ACCEPTED BASE FAILURE:
-    the base performs no such validation - the request proceeds to
-    actual main work instead of the pre-main 400."""
+class DetailsHeaderEquivalenceTests(_DetailsCase):
+    """Retired-header value equivalence (order 044-a, requirement
+    1): every legacy header value - absent, "0", "2", "", " 1 ",
+    duplicate "1","1", and a case variant of the NAME - is
+    behavior-identical: 200, the repaired answer, the exact
+    automatic extension, review work executed, and the header
+    stripped from the main forward.  EXPECTED 044-a BOUNDARY
+    FAILURE on the accepted base: that base rejects "2" and
+    "1","1" with the retired pre-main 400 and adds no extension for
+    the off values."""
 
-    def _run(self, values: list[str]) -> tuple[int, bytes, _Harness]:
+    def _assert_automatic(self, body: bytes, harness: _Harness) -> None:
         answer = _SHORT
-        self.harness = _Harness(answer, self.records, self.observed)
-        harness = self.harness
-        status, _headers, body = _strict_exchange_details(harness, values)
-        return status, body, harness
-
-    def _assert_rejected(self, status: int, body: bytes, harness: _Harness) -> None:
-        self.assertEqual(status, 400)
-        # Zero main, zero review: the rejection is pre-forward and
-        # pre-dispatch.
-        self.assertEqual(harness.main_requests, [])
-        self.assertEqual(len(harness.reviewer.requests), 0)
-        # Fixed content-free reason: the exact contract shape, no
-        # caller value reflected, no answer text.
-        parsed = json.loads(body.decode("utf-8"))
+        envelope = json.loads(body.decode("utf-8"))
         self.assertEqual(
-            parsed,
-            {
-                "error": {
-                    "type": "invalid_request",
-                    "code": "REPAIR_DETAILS_HEADER_INVALID",
-                }
-            },
+            envelope["output"][0]["content"][0]["text"],
+            _expected_repaired(answer),
         )
+        spans = _find_spans(answer, _TARGET)
+        self.assertEqual(len(spans), 2)
+        delta = len(_REPLACEMENT) - len(_TARGET)
+        edits = [
+            _expected_edit(s, e, _REPLACEMENT, [delta] * i)
+            for i, (s, e) in enumerate(spans)
+        ]
+        self.assertEqual(
+            envelope.get(_FIELD),
+            _complete_details(answer, 0, 0, edits),
+        )
+        self.assertEqual(len(harness.main_requests), 1)
+        request = harness.main_requests[0]
+        for key in request["headers"]:
+            self.assertNotEqual(key.lower(), _DETAILS_HEADER.lower())
+        self.assertEqual(request["body"], _contract_body(False))
+        # The repair/review chain actually ran for every value.
+        self.assertEqual(len(harness.reviewer.requests), 1)
 
-    def test_header_invalid_value_rejects_400_before_main(self) -> None:
-        status, body, harness = self._run(["2"])
-        self._assert_rejected(status, body, harness)
+    def test_header_legacy_values_are_behavior_identical(self) -> None:
+        for values, name in (
+            (["0"], _DETAILS_HEADER),
+            (["2"], _DETAILS_HEADER),
+            ([""], _DETAILS_HEADER),
+            ([" 1 "], _DETAILS_HEADER),
+            (["1", "1"], _DETAILS_HEADER),
+            (["1"], "x-llm-language-repair-details"),
+        ):
+            self.harness = _Harness(_SHORT, self.records, self.observed)
+            harness = self.harness
+            status, _headers, body = _strict_exchange_details(
+                harness, values, name=name
+            )
+            self.assertEqual(status, 200)
+            self._assert_automatic(body, harness)
+            harness.close()
+            self.harness = None
+            self.records.clear()
+            self.observed.clear()
 
-    def test_header_duplicate_rejects_400_before_main(self) -> None:
-        # Two lines of the same control header: duplicates reject
-        # even when every line is a valid "1".
-        status, body, harness = self._run(["1", "1"])
-        self._assert_rejected(status, body, harness)
-
-    def test_transparent_handler_invalid_and_duplicate_reject_400(
+    def test_transparent_handler_legacy_values_are_behavior_identical(
         self,
     ) -> None:
-        # The transparent (passthrough) handler has its OWN ingress
-        # parse (order 041-a, R1: decided after the admission/intake
-        # precedence and BEFORE the upstream connection and any
-        # review work), so the same fixed content-free 400 contract
-        # is proven here on that separate code path.  Subcases:
-        # invalid value "2" and duplicate "1","1" (duplicates reject
-        # even when every line is a valid "1").  Both yield ZERO
-        # actual main requests (the owned scripted upstream records
-        # none) and ZERO review calls.  EXPECTED ACCEPTED BASE
-        # FAILURE: the base relays the header and performs actual
-        # main work instead of the pre-connection 400.
-        body = _contract_body(False)
-        for values in (("2",), ("1", "1")):
+        # The transparent (passthrough) handler proves the same
+        # value equivalence on its separate code path (order 044-a:
+        # the header only changes nothing and is stripped from the
+        # relay).  Subcases: "2", duplicate "1","1" and a case
+        # variant of the name.  Each yields the exact automatic
+        # extension, ONE actual main request without the header, and
+        # ONE review call.
+        payload = _json_completed(_SHORT)
+        for lines in (
+            [b"X-LLM-Language-Repair-Details: 2"],
+            [
+                b"X-LLM-Language-Repair-Details: 1",
+                b"X-LLM-Language-Repair-Details: 1",
+            ],
+            [b"x-llm-language-repair-details: 1"],
+        ):
             self.sse_harness = _SseDetailsHarness(
-                self.records, self.observed
+                self.records, self.observed, review_usage=[dict(_U1)]
             )
             harness = self.sse_harness
-            lines = [
-                _DETAILS_HEADER.encode("ascii")
-                + b": "
-                + value.encode("ascii")
-                for value in values
-            ]
+            harness.upstream(
+                before=payload, after=b"", content_type="application/json"
+            )
             status, _headers, resp = _post_raw(
                 harness.proxy_port,
                 "/v1/responses",
-                body,
+                _contract_body(False),
                 lines,
             )
-            self.assertEqual(status, 400)
-            # Zero main, zero review: the rejection is
-            # pre-connection and pre-dispatch.
-            self.assertEqual(harness.main_requests(), [])
-            self.assertEqual(harness.review_calls(), 0)
-            # Fixed content-free reason: the exact contract shape,
-            # no caller value reflected, no answer text.
+            self.assertEqual(status, 200)
+            envelope = json.loads(resp.decode("utf-8"))
+            # The owned dynamic reviewer replaces with its own
+            # scripted replacement on this harness.
             self.assertEqual(
-                json.loads(resp.decode("utf-8")),
-                {
-                    "error": {
-                        "type": "invalid_request",
-                        "code": "REPAIR_DETAILS_HEADER_INVALID",
-                    }
-                },
+                envelope["output"][0]["content"][0]["text"],
+                _SHORT.replace(_TARGET, _SSE_REPLACEMENT),
             )
-            self.assertEqual(self.records, [])
+            spans = _find_spans(_SHORT, _TARGET)
+            self.assertEqual(len(spans), 2)
+            delta = len(_SSE_REPLACEMENT) - len(_TARGET)
+            edits = [
+                _expected_edit(s, e, _SSE_REPLACEMENT, [delta] * i)
+                for i, (s, e) in enumerate(spans)
+            ]
+            self.assertEqual(
+                envelope.get(_FIELD),
+                _complete_details(_SHORT, 0, 0, edits),
+            )
+            requests = harness.main_requests()
+            self.assertEqual(len(requests), 1)
+            main_headers = {
+                key.lower(): value
+                for key, value in requests[0]["headers"].items()
+            }
+            self.assertNotIn(_DETAILS_HEADER.lower(), main_headers)
+            self.assertEqual(requests[0]["body"], _contract_body(False))
+            self.assertEqual(harness.review_calls(), 1)
+            self.assertEqual(
+                self.records,
+                [{"review_calls": 1, "reviewer_usage": dict(_U1)}],
+            )
             harness.close()
             self.sse_harness = None
+            self.records.clear()
+            self.observed.clear()
 
 
 class DetailsHeaderOnMatrixTests(_DetailsCase):
-    """Opt-in value acceptance and strict-mode header hygiene
-    (order 041-a, requirement 1/6)."""
+    """Retired-header value acceptance and strict-mode header
+    hygiene (order 041-a, requirement 1/6; order 044-a: every
+    legacy value is behavior-identical to absence)."""
 
-    def test_header_trimmed_one_is_on(self) -> None:
-        # One trimmed "1" means on: the extension is present with
-        # the exact content (EXPECTED ACCEPTED BASE FAILURE: the
-        # base ignores the header entirely - no extension).
+    def test_header_trimmed_one_still_automatic(self) -> None:
+        # The trimmed " 1 " legacy value is no longer special: the
+        # extension is present with the exact content either way
+        # (automatic under order 044-a).
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
@@ -941,11 +1015,12 @@ class DetailsHeaderOnMatrixTests(_DetailsCase):
         )
 
     def test_strict_main_request_never_carries_control_header(self) -> None:
-        # Opt-in ON: the strict narrow forward policy (content-type,
-        # accept, authorization only) must keep dropping the private
-        # control header, and the header must never be added to the
-        # main JSON.  This case PASSes on the accepted base (the
-        # narrow policy already drops it) and must keep passing.
+        # Legacy "1" value sent: the strict narrow forward policy
+        # (content-type, accept, authorization only) keeps dropping
+        # the retired control header, and the header is never added
+        # to the main JSON.  This case passes on the accepted base
+        # (the narrow policy already drops it) and must keep
+        # passing.
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
@@ -1228,12 +1303,12 @@ class DetailsSchemaEdgeTests(_DetailsCase):
         )
 
     def test_upstream_field_collision_replaced_unavailable(self) -> None:
-        # An opted-in supported upstream response that ALREADY
-        # carries root llm_language_repair: the reserved field is
-        # replaced with the small unavailable/UPSTREAM_FIELD_
-        # COLLISION object; the normal answer/review eligibility is
-        # unchanged.  With the header OFF the default behavior
-        # preserves the unknown upstream field as before.
+        # A supported upstream response that ALREADY carries root
+        # llm_language_repair: the reserved field is replaced with
+        # the small unavailable/UPSTREAM_FIELD_COLLISION object
+        # automatically (order 044-a: with OR without the legacy
+        # header, behavior-identical); the normal answer/review
+        # eligibility is unchanged.
         answer = _SHORT
         base = json.loads(_json_completed(answer))
         injected = {"version": 999, "injected": "untrusted"}
@@ -1286,13 +1361,16 @@ class DetailsSchemaEdgeTests(_DetailsCase):
             },
             expected_base,
         )
-        # Header OFF: the same upstream field is preserved as before
-        # (default-off byte/semantic preservation).
+        # No legacy header at all: behavior-identical (order 044-a) -
+        # the reserved field is STILL replaced by the fixed
+        # collision object, never preserved from the upstream.
         _swap_main_payload(harness, payload)
         status, _headers, body = _strict_exchange_details(harness, [])
         self.assertEqual(status, 200)
         off = json.loads(body.decode("utf-8"))
-        self.assertEqual(off.get(_FIELD), injected)
+        self.assertEqual(
+            off.get(_FIELD), _unavailable("UPSTREAM_FIELD_COLLISION")
+        )
 
     def test_details_too_large_unavailable(self) -> None:
         # The completed plain answer is fully supported, but the
@@ -1481,31 +1559,29 @@ class DetailsMultiEditTests(_DetailsCase):
 
 
 class DetailsSseTests(_DetailsCase):
-    """Opt-in details through the ACTUAL transparent (passthrough)
-    chain: real transparent ConceptProxy (early-reasoning prefix
-    emission, buffered tail), real RepairEngine (pinned Pandoc,
-    038-a tiny real corpus), real ResponsesReviewer, with the 038-a
-    scripted main upstream and the owned dynamic fake reviewer
-    endpoint OUTSIDE those boundaries (order 041-a, requirement 5/6).
+    """Automatic details through the ACTUAL transparent
+    (passthrough) chain: real transparent ConceptProxy
+    (early-reasoning prefix emission, buffered tail), real
+    RepairEngine (pinned Pandoc, 038-a tiny real corpus), real
+    ResponsesReviewer, with the 038-a scripted main upstream and the
+    owned dynamic fake reviewer endpoint OUTSIDE those boundaries
+    (order 041-a, requirement 5/6; order 044-a: the extension is
+    automatic and the retired header is only stripped).
 
     The extension exists ONLY in the terminal response.completed
     response object, once; no new event kinds; prefix frames stay
-    ordinal-identical.  Opted-in positives are EXPECTED ACCEPTED
-    BASE FAILURES at the actual HTTP stream/response boundary (no
-    llm_language_repair, control header relayed instead of consumed);
-    protection/prior-behavior cases pass on the accepted base and
-    must keep passing.
+    ordinal-identical.  Header values no longer change anything:
+    every legacy value is behavior-identical to absence.
     """
 
     def test_opted_in_transparent_json_exact_schema(self) -> None:
-        # Opt-in ON through the ACTUAL transparent handler with a
-        # completed JSON upstream response: the real repair chain
+        # Automatic metadata through the ACTUAL transparent handler
+        # with a completed JSON upstream response (legacy "1" header
+        # sent to prove behavior-identity): the real repair chain
         # runs, the delivered envelope carries ONLY the new root
-        # field with the ordered complete schema, and the private
-        # control header is CONSUMED - absent from the main upstream
+        # field with the ordered complete schema, and the retired
+        # control header is STRIPPED - absent from the main upstream
         # request while every other header is preserved.
-        # EXPECTED ACCEPTED BASE FAILURE: the base relays the control
-        # header to main and adds no llm_language_repair.
         answer = _ANSWER
         self.sse_harness = _SseDetailsHarness(
             self.records,
@@ -1671,14 +1747,15 @@ class DetailsSseTests(_DetailsCase):
             [{"review_calls": 1, "reviewer_usage": dict(_U1)}],
         )
 
-    def test_sse_off_exact_prior_behavior(self) -> None:
-        # Header OFF in transparent streaming: exactly the prior
-        # 038-a behavior - the proven reasoning prefix is early, the
-        # delivered stream is byte-identical to the documented
-        # edited stream, NO extension bytes anywhere, one actual
-        # review with the validated known usage.  This case PASSES on
-        # the accepted base and must keep passing after the
-        # implementation (ordinary old clients unchanged).
+    def test_sse_automatic_terminal_details(self) -> None:
+        # NO control header in transparent streaming: the extension
+        # is AUTOMATIC (order 044-a) - the proven reasoning prefix
+        # is early and ordinal-identical, the extension exists
+        # exactly once, ONLY in the terminal response.completed
+        # response object, and one actual review runs with the
+        # validated known usage.  EXPECTED 044-a BOUNDARY FAILURE on
+        # the accepted base: that base streams the edited stream
+        # with NO llm_language_repair at all.
         answer = _ANSWER
         self.sse_harness = _SseDetailsHarness(
             self.records,
@@ -1708,6 +1785,7 @@ class DetailsSseTests(_DetailsCase):
         )
         snapshot = cap.blob
         self.assertTrue(snapshot.startswith(before))
+        self.assertNotIn(b"llm_language_repair", snapshot)
         self.assertNotIn(_ANSWER.encode("utf-8"), snapshot)
         self.assertNotIn(b'"type":"response.completed"', snapshot)
         release.set()
@@ -1715,11 +1793,35 @@ class DetailsSseTests(_DetailsCase):
         self.assertFalse(thread.is_alive())
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Byte-identical to the documented edited stream: the off
-        # client sees exactly the prior behavior, no extension
-        # bytes anywhere.
-        self.assertEqual(cap.blob, _expected_edited(payloads, _EDITED_ANSWER))
-        self.assertNotIn(b"llm_language_repair", cap.blob)
+        blob = cap.blob
+        # The extension name appears exactly once in the whole
+        # stream: it exists only in the actual terminal completion.
+        self.assertEqual(blob.count(b"llm_language_repair"), 1)
+        # Every non-terminal frame is byte-identical to the
+        # documented edited stream (ordinal identity, repaired
+        # answer copies).
+        expected_full = _expected_edited(payloads, _EDITED_ANSWER)
+        marker = b'"type":"response.completed"'
+        self.assertEqual(
+            blob[:blob.rindex(marker)],
+            expected_full[:expected_full.rindex(marker)],
+        )
+        # The terminal response object: the exact prior shape plus
+        # ONLY the new root field with the ordered complete schema
+        # (actual output index 1 after the reasoning item).
+        spans = _find_spans(answer, _TARGET)
+        self.assertEqual(len(spans), 2)
+        delta = len(_SSE_REPLACEMENT) - len(_TARGET)
+        edits = [
+            _expected_edit(s, e, _SSE_REPLACEMENT, [delta] * i)
+            for i, (s, e) in enumerate(spans)
+        ]
+        expected_terminal = copy.deepcopy(payloads[-1])
+        self.assertEqual(expected_terminal["type"], "response.completed")
+        response = expected_terminal["response"]
+        response["output"][1]["content"][0]["text"] = _EDITED_ANSWER
+        response[_FIELD] = _complete_details(answer, 1, 0, edits)
+        self.assertEqual(_terminal_response(blob), response)
         self.assertEqual(harness.review_calls(), 1)
         self.assertEqual(
             self.records,
@@ -1727,13 +1829,13 @@ class DetailsSseTests(_DetailsCase):
         )
 
     def test_sse_incomplete_no_details_no_invented_completion(self) -> None:
-        # Opt-in ON but the main upstream declares the FULL body and
-        # sends fewer bytes (cut inside the answer delta frame)
-        # before closing: the client view stays observably
-        # incomplete (the 038-a contract), zero review, and NO
-        # details object, no synthetic terminal, no answer release.
-        # Protection preservation: this case PASSES on the accepted
-        # base.
+        # Automatic metadata, but the main upstream declares the
+        # FULL body and sends fewer bytes (cut inside the answer
+        # delta frame) before closing: the client view stays
+        # observably incomplete (the 038-a contract), zero review,
+        # and NO details object, no synthetic terminal, no answer
+        # release.  Protection preservation: this case passes on the
+        # accepted base.
         answer = _ANSWER
         self.sse_harness = _SseDetailsHarness(
             self.records,
@@ -1766,14 +1868,14 @@ class DetailsSseTests(_DetailsCase):
         self.assertEqual(self.records, [])
 
     def test_sse_cancel_after_prefix_no_synthetic_terminal(self) -> None:
-        # Opt-in ON; the client write-half-closes (FIN) after the
-        # proven reasoning prefix while the main upstream is still
-        # held on its barrier: the abort stays QUIET - no synthetic
-        # terminal/[DONE]/answer/details for the dead client, no
-        # review dispatch, one content-free abort observation, and
-        # the proxy stays healthy for the next request.
-        # Protection preservation: this case PASSES on the accepted
-        # base.
+        # Automatic metadata; the client write-half-closes (FIN)
+        # after the proven reasoning prefix while the main upstream
+        # is still held on its barrier: the abort stays QUIET - no
+        # synthetic terminal/[DONE]/answer/details for the dead
+        # client, no review dispatch, one content-free abort
+        # observation, and the proxy stays healthy for the next
+        # request.  Protection preservation: this case passes on the
+        # accepted base.
         answer = _ANSWER
         self.sse_harness = _SseDetailsHarness(
             self.records,
@@ -1841,7 +1943,8 @@ class DetailsSseTests(_DetailsCase):
         finally:
             client.close()
         # Proxy still healthy: a following clean zero-review request
-        # round-trips byte-identically with zero review.
+        # round-trips with exactly the automatic zero-edit extension
+        # (order 044-a) and zero review.
         clean = _stream_payloads(_CLEAN)
         clean_source = _render_stream(clean)
         harness.upstream(before=clean_source, after=b"")
@@ -1849,7 +1952,20 @@ class DetailsSseTests(_DetailsCase):
             harness.proxy_port, _contract_body_stream()
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body, clean_source)
+        # Every non-terminal frame is byte-identical to the clean
+        # source stream; the extension exists exactly once, in the
+        # terminal response object only.
+        self.assertEqual(body.count(b"llm_language_repair"), 1)
+        marker = b'"type":"response.completed"'
+        self.assertEqual(
+            body[:body.rindex(marker)],
+            clean_source[:clean_source.rindex(marker)],
+        )
+        expected_terminal = copy.deepcopy(clean[-1])
+        self.assertEqual(expected_terminal["type"], "response.completed")
+        response = expected_terminal["response"]
+        response[_FIELD] = _complete_details(_CLEAN, 1, 0, [])
+        self.assertEqual(_terminal_response(body), response)
         self.assertEqual(harness.review_calls(), 0)
         self.assertEqual(
             self.records[-1],
@@ -1857,12 +1973,12 @@ class DetailsSseTests(_DetailsCase):
         )
 
     def test_transparent_strips_header_arbitrary_route(self) -> None:
-        # A non-Responses transparent route: the private control
-        # header is CONSUMED (case-insensitively) from ALL upstream
-        # forwarding, while the route otherwise preserves its
+        # A non-Responses transparent route: the retired control
+        # header is STRIPPED (case-insensitively) from ALL upstream
+        # forwarding (the 041-a stripping contract, preserved by
+        # order 044-a), while the route otherwise preserves its
         # existing relay behavior byte-for-byte (path, body, other
-        # headers).  EXPECTED ACCEPTED BASE FAILURE: the base relays
-        # the control header to the arbitrary-route upstream.
+        # headers) and gets no extension (not a Responses answer).
         self.sse_harness = _SseDetailsHarness(self.records, self.observed)
         harness = self.sse_harness
         relayed = b'{"x":1}'
@@ -1896,21 +2012,21 @@ class DetailsSseTests(_DetailsCase):
 
 
 class DetailsStrictSseTests(_DetailsCase):
-    """Opt-in details through the ACTUAL strict (non-passthrough)
+    """Automatic details through the ACTUAL strict (non-passthrough)
     handler with a declared streaming request and a completed SSE
     upstream response (order 041-a, requirement 6: both handler
-    modes and JSON/SSE).  The strict delivery is Content-Length
-    framed, so the full transformed stream is readable in one
-    bounded response."""
+    modes and JSON/SSE; order 044-a: automatic, header stripped).
+    The strict delivery is Content-Length framed, so the full
+    transformed stream is readable in one bounded response."""
 
     def test_opted_in_strict_sse_terminal_details_exact_schema(self) -> None:
-        # Declared stream:true, real completed SSE upstream, opted
-        # in: the transformed stream is byte-identical to the
-        # documented edited stream up to the terminal frame, and the
-        # extension exists exactly once - in the terminal
+        # Declared stream:true, real completed SSE upstream, legacy
+        # "1" header sent: the transformed stream is byte-identical
+        # to the documented edited stream up to the terminal frame,
+        # and the extension exists exactly once - in the terminal
         # response.completed response object (actual output index 1
-        # after the reasoning item).  The private control header is
-        # absent from the main request.
+        # after the reasoning item) - automatically.  The retired
+        # control header is stripped from the main request.
         answer = _SHORT
         self.assertEqual(answer.count(_TARGET), 2)
         self.harness = _Harness(
@@ -1964,11 +2080,14 @@ class DetailsStrictSseTests(_DetailsCase):
             [{"review_calls": 1, "reviewer_usage": dict(_U1)}],
         )
 
-    def test_strict_sse_off_exact_prior_behavior(self) -> None:
-        # Declared stream:true, opted OUT: the strict delivery is
-        # byte-identical to the documented edited stream, NO
-        # extension bytes anywhere, one actual review.  Prior
-        # behavior preserved.
+    def test_strict_sse_automatic_terminal_details(self) -> None:
+        # Declared stream:true, NO control header: the extension is
+        # automatic (order 044-a) - the strict delivery is
+        # byte-identical to the documented edited stream up to the
+        # terminal frame, the extension exists exactly once in the
+        # terminal response object, and one actual review runs.
+        # EXPECTED 044-a BOUNDARY FAILURE on the accepted base: that
+        # base delivers the edited stream with NO extension at all.
         answer = _SHORT
         self.harness = _Harness(
             answer,
@@ -1983,8 +2102,27 @@ class DetailsStrictSseTests(_DetailsCase):
             harness, [], body=_contract_body(True),
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body, _expected_edited(payloads, _expected_repaired(answer)))
-        self.assertNotIn(b"llm_language_repair", body)
+        self.assertIn(b'"type":"response.completed"', body)
+        self.assertEqual(body.count(b"llm_language_repair"), 1)
+        expected_full = _expected_edited(payloads, _expected_repaired(answer))
+        marker = b'"type":"response.completed"'
+        self.assertEqual(
+            body[:body.rindex(marker)],
+            expected_full[:expected_full.rindex(marker)],
+        )
+        spans = _find_spans(answer, _TARGET)
+        self.assertEqual(len(spans), 2)
+        delta = len(_REPLACEMENT) - len(_TARGET)
+        edits = [
+            _expected_edit(s, e, _REPLACEMENT, [delta] * i)
+            for i, (s, e) in enumerate(spans)
+        ]
+        expected_terminal = copy.deepcopy(payloads[-1])
+        self.assertEqual(expected_terminal["type"], "response.completed")
+        response = expected_terminal["response"]
+        response["output"][1]["content"][0]["text"] = _expected_repaired(answer)
+        response[_FIELD] = _complete_details(answer, 1, 0, edits)
+        self.assertEqual(_terminal_response(body), response)
         self.assertEqual(len(harness.reviewer.requests), 1)
         self.assertEqual(
             self.records,
@@ -2271,15 +2409,15 @@ class DetailsMappingFaultTests(_DetailsCase):
 
 
 class DetailsBypassNegativeTests(_DetailsCase):
-    """Opted-in NEGATIVE mode at the actual HTTP boundary (order
-    041-a, requirement 5/6): a syntactically VALID control header on
-    a response that is unsupported, malformed or non-200 is NOT a
-    400 (the header value itself is valid) - the existing fallback
-    behavior is preserved byte-for-byte, NO repair-details success
-    object is added (and no unavailable object either: the
-    reserved field is presentation for supported completed plain
-    answers only), zero review calls, and the private control
-    header is still consumed from the main forwarding."""
+    """NEGATIVE mode at the actual HTTP boundary (order 041-a,
+    requirement 5/6; order 044-a: the legacy header is sent but
+    changes nothing): on a response that is unsupported, malformed
+    or non-200 the existing fallback behavior is preserved
+    byte-for-byte, NO repair-details success object is added (and
+    no unavailable object either: the reserved field is
+    presentation for supported completed plain answers only), zero
+    review calls, and the retired control header is still stripped
+    from the main forwarding."""
 
     def _assert_main_header_consumed(self, harness: _Harness) -> None:
         self.assertEqual(len(harness.main_requests), 1)
@@ -2321,7 +2459,7 @@ class DetailsBypassNegativeTests(_DetailsCase):
         self._assert_main_header_consumed(harness)
 
     def test_opted_in_malformed_sse_no_field_no_review(self) -> None:
-        # Declared stream:true, opted in, but the upstream SSE body
+        # Declared stream:true, legacy header sent, but the upstream SSE body
         # is a single MALFORMED frame (no parseable SSE event at
         # all): the EXISTING strict bounded main-failure contract
         # (order 017-a complete-SSE capture) applies unchanged - a
@@ -2348,7 +2486,7 @@ class DetailsBypassNegativeTests(_DetailsCase):
         self._assert_main_header_consumed(harness)
 
     def test_opted_in_upstream_error_status_preserved_no_field(self) -> None:
-        # Opted in but the main upstream answers 500: the status
+        # Legacy header sent but the main upstream answers 500: the status
         # and the error body are preserved exactly (existing
         # non-200 semantics), zero review, and NO details object of
         # any kind is added to an error body.
@@ -2374,7 +2512,8 @@ class DetailsBypassNegativeTests(_DetailsCase):
         # 038-a R3, decision D0; the accepted 038 case
         # BoundsAndFallbackTests.test_capture_limit_fallback_raw_in_order_no_repair
         # is this exact bounded pattern) is preserved by the
-        # opt-in: a main SSE body OVER the total capture limit is
+        # automatic metadata: a main SSE body OVER the total
+        # capture limit is
         # relayed raw and complete in order with NO repair-details
         # object of any kind and ZERO review - all CPU/review work
         # is bypassed, so corpus/replacement acceptance is
@@ -2458,24 +2597,25 @@ class _LegacyEngine:
 
 
 class DetailsLegacyEngineCompatTests(_DetailsCase):
-    """R7d30: the ACTUAL proxy handlers (named boundary here) with a
-    legacy engine that lacks the new 041 ledger/details methods.
-    Off: 200 with the exact prior text and normal fields (identity
-    legacy repair -> byte-identical completed JSON); on: 200 with the
-    same exact text plus the fixed
-    unavailable/EDIT_MAPPING_UNAVAILABLE field; exactly one repair
-    call, zero review calls, no new-method calls, and the control
-    header consumed from the main forward.
+    """R7d30 (041-a) with order 044-a: the ACTUAL proxy handlers
+    (named boundary here) with a legacy engine that lacks the 041
+    ledger/details methods.  Every supported completed answer now
+    automatically carries the fixed
+    unavailable/EDIT_MAPPING_UNAVAILABLE field (the engine cannot
+    prove the final edit mapping, so the fixed content-free
+    presentation fault is disclosed, not invented): 200, the exact
+    identity-repair text, every other field equal to the upstream
+    source, exactly one repair call, zero review calls, no
+    new-method calls, and the retired control header stripped from
+    the main forward when sent.
 
-    EXPECTED RED ON THE PRE-FIX RUNTIME (58455cc): the strict handler
-    calls owner.engine.take_repair_outcome() unconditionally
-    (proxy.py:2350, AttributeError -> 502) even when off, and
-    owner.engine.take_repair_details when opted in (proxy.py:2335);
-    the transparent _transform path calls them unguarded as well
-    (proxy.py:2544/2557).  All four cases fail 502 != 200 there;
-    they turn green on the primary's interface-compat fix.  Root
-    boundary evidence: root-041-first-legacy-failure-boundary.json
-    (do_POST line 2350, missing take_repair_outcome, 502)."""
+    Historical pre-fix boundary (041-a, 58455cc): the strict handler
+    called owner.engine.take_repair_outcome() unconditionally
+    (AttributeError -> 502); root boundary evidence:
+    root-041-first-legacy-failure-boundary.json.  The interface-
+    compat fix (callable-gated drain/hook) keeps the legacy 200
+    path alive; order 044-a replaces its byte-identical off
+    behavior with the automatic unavailable field."""
 
     def _swap_legacy_engine(self) -> _LegacyEngine:
         if self.harness is not None:
@@ -2493,23 +2633,31 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
         self.assertNotIn("take_repair_outcome", engine.calls)
         self.assertNotIn("take_repair_details", engine.calls)
 
-    def test_strict_off_legacy_engine_exact_prior_behavior(self) -> None:
-        # No control header: the completed JSON is delivered
-        # byte-identically through the identity legacy repair (the
-        # transform short-circuits on an unchanged text), with the
-        # old usage observation and no extension.
+    def test_strict_legacy_engine_unavailable_field(self) -> None:
+        # NO control header: the identity legacy repair leaves the
+        # text unchanged, but the automatic metadata (order 044-a)
+        # still attaches the fixed
+        # unavailable/EDIT_MAPPING_UNAVAILABLE object - the engine
+        # cannot map the final outcome.  Old usage observation,
+        # zero review, one repair.
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
         engine = self._swap_legacy_engine()
         status, _headers, body = _strict_exchange_details(harness, [])
         self.assertEqual(status, 200)
-        self.assertEqual(body, harness.source)
         envelope = json.loads(body.decode("utf-8"))
+        self.assertEqual(
+            envelope.get(_FIELD),
+            _unavailable("EDIT_MAPPING_UNAVAILABLE"),
+        )
         self.assertEqual(
             envelope["output"][0]["content"][0]["text"], answer
         )
-        self.assertNotIn(_FIELD, envelope)
+        expected = json.loads(harness.source.decode("utf-8"))
+        del envelope[_FIELD]
+        self.assertEqual(envelope, expected)
+        self.assertEqual(body.count(b'"llm_language_repair"'), 1)
         self._assert_legacy_calls(engine)
         self.assertEqual(len(harness.reviewer.requests), 0)
         self.assertEqual(len(harness.main_requests), 1)
@@ -2519,13 +2667,14 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
             [{"review_calls": 0, "reviewer_usage": "unknown"}],
         )
 
-    def test_strict_on_legacy_engine_unavailable_field(self) -> None:
-        # Opted in with a legacy engine: 200, the SAME exact text as
-        # the off case, every other field equal to the upstream
-        # source, and the reserved root field is exactly the fixed
-        # unavailable/EDIT_MAPPING_UNAVAILABLE object (the engine
-        # cannot map the final outcome, so the fixed presentation
-        # fault is disclosed, not invented).
+    def test_strict_legacy_engine_header_stripped_behavior_identical(
+        self,
+    ) -> None:
+        # Legacy "1" header sent to a legacy engine: the behavior is
+        # IDENTICAL to the no-header case (order 044-a) - the same
+        # automatic unavailable field, the same exact text, every
+        # other field equal to the source - and the retired header
+        # is stripped from the main forward.
         answer = _SHORT
         self.harness = _Harness(answer, self.records, self.observed)
         harness = self.harness
@@ -2546,7 +2695,7 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
         self.assertEqual(body.count(b'"llm_language_repair"'), 1)
         self._assert_legacy_calls(engine)
         self.assertEqual(len(harness.reviewer.requests), 0)
-        # The control header is consumed from the main forward.
+        # The retired header is stripped from the main forward.
         self.assertEqual(len(harness.main_requests), 1)
         main_headers = {
             key.lower(): value
@@ -2558,10 +2707,11 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
             [{"review_calls": 0, "reviewer_usage": "unknown"}],
         )
 
-    def test_transparent_off_legacy_engine_exact_prior_behavior(self) -> None:
-        # Transparent handler, no control header: byte-identical
-        # completed JSON relay through the identity legacy repair,
-        # old usage observation, no extension.
+    def test_transparent_legacy_engine_unavailable_field(self) -> None:
+        # Transparent handler, NO control header: the completed JSON
+        # relay carries the automatic unavailable
+        # EDIT_MAPPING_UNAVAILABLE field through the identity legacy
+        # repair; old usage observation, zero review.
         answer = _SHORT
         payload = _json_completed(answer)
         self.sse_harness = _SseDetailsHarness(self.records, self.observed)
@@ -2574,12 +2724,18 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
             harness.proxy_port, "/v1/responses", _contract_body(False), [],
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body, payload)
         envelope = json.loads(body.decode("utf-8"))
+        self.assertEqual(
+            envelope.get(_FIELD),
+            _unavailable("EDIT_MAPPING_UNAVAILABLE"),
+        )
         self.assertEqual(
             envelope["output"][0]["content"][0]["text"], answer
         )
-        self.assertNotIn(_FIELD, envelope)
+        expected = json.loads(payload.decode("utf-8"))
+        del envelope[_FIELD]
+        self.assertEqual(envelope, expected)
+        self.assertEqual(body.count(b'"llm_language_repair"'), 1)
         self._assert_legacy_calls(engine)
         self.assertEqual(harness.review_calls(), 0)
         self.assertEqual(len(harness.main_requests()), 1)
@@ -2588,12 +2744,14 @@ class DetailsLegacyEngineCompatTests(_DetailsCase):
             [{"review_calls": 0, "reviewer_usage": "unknown"}],
         )
 
-    def test_transparent_on_legacy_engine_unavailable_field(self) -> None:
-        # Transparent handler, opted in: 200, the SAME exact text as
-        # the off case, every other field equal to the upstream
-        # source, the fixed unavailable/EDIT_MAPPING_UNAVAILABLE
-        # field, and the control header consumed from the main
-        # forward.
+    def test_transparent_legacy_engine_header_stripped_behavior_identical(
+        self,
+    ) -> None:
+        # Transparent handler, legacy "1" header: IDENTICAL to the
+        # no-header case (order 044-a) - 200, the same exact text,
+        # every other field equal to the upstream source, the fixed
+        # unavailable/EDIT_MAPPING_UNAVAILABLE field, and the
+        # retired header stripped from the main forward.
         answer = _SHORT
         payload = _json_completed(answer)
         self.sse_harness = _SseDetailsHarness(self.records, self.observed)

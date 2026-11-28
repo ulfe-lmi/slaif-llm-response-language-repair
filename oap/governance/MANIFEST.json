@@ -1,6 +1,6 @@
 {
  "accepted_base": "UNRESOLVED until owner-reviewed baseline publication",
- "coding_bytes": 41327,
+ "coding_bytes": 41338,
  "coding_read_set": [
   "AGENTS.md",
   "oap/coding-instructions/AGENTS.md",
@@ -60,9 +60,9 @@
    "source": "ARCHITECTURE §8"
   },
   "A-DETAIL-01": {
-   "comparison": "ADDED (041-a, 2026-11-27): new per order 041-a R1-R8 - opt-in header control, final-ledger coordinates, bounded size/collision/unavailable, presentation-only semantics. Generator semantic review, not independent proof.",
+   "comparison": "UPDATED (044-a, 2026-11-28): re-stated against root ARCHITECTURE 2.5 under the pinned order's authorized current-source revision - details automatic (no header/opt-in/switch; legacy header stripped and never validated), zero-eligible/zero-review/zero-edit completeness, legacy-engine fixed-unavailable, no-proxy-field boundaries with cancellation unchanged; ADDED (041-a, 2026-11-27). Generator semantic review, not independent proof.",
    "file": "ARCHITECTURE-for-agents.md",
-   "normative_obligation": "X-LLM-Language-Repair-Details:absent/one trimmed0 off,one trimmed1 on;duplicate/other400 REPAIR_DETAILS_HEADER_INVALID only on POST /v1/responses after ingress/before main,zero main/no value echo.Strip case-insensitively ALL routes;never reviewer/history/logs.Supported completed200 text only:llm_language_repair at JSONroot/terminal response.completed.response once;exact field/reason schema in local repair_details.py.Immutable final ledger only,no diff/search/candidate/trace inference;actual part indices,original/repaired half-open UnicodeCP bounds.Sorted spans obey A-SPAN-01/A-ACCEPT-02/A-PATCH-01,arithmetic repaired offsets+delivered-slice proof.Reset begin/abort;drain normal independently of trace/usage.Cap1,048,576B worst-ASCII JSON;cheap pre-copy bounds+exact size.Fixed proof/size/root-collision unavailable,reserved root only/no partial data.Unsupported paths and all answer/review/usage/budget/logprobs/control semantics unchanged;no recursive user-data deletion/extra calls. Role: coding.",
+   "normative_obligation": "Automatic llm_language_repair on supported safely completed200 plain answers:JSONroot/terminal response.completed.response once,even zeroeligible/review/edits(exact original_text,edits[]).No opt-in/switch/extra call.Legacy X-LLM-Language-Repair-Details:never parse/validate;strip case-insensitively ALL routes,presence/values/duplicates identical;never reviewer/history/logs.Schema/reasons:repair_details.py.Immutable final ledger only,no diff/search/candidate/trace inference.Actual part indices;original/repaired half-open UnicodeCP.Sorted spans:A-SPAN-01/A-ACCEPT-02/A-PATCH-01,arithmetic offsets+composition/delivered-slice proof.Reset begin/abort;drain normal independently of trace/usage.Cap1,048,576B worst-ASCII JSON;cheap pre-copy bounds+exact size.Fixed proof/size/root-collision unavailable(legacy engine without outcome);reserved root only,no partial data.Unsupported paths and answer/review/usage/budget/logprobs/control semantics unchanged;cancel:A-FAIL-01.No recursive user-data deletion. Role: coding.",
    "role_scope": "coding; other roles retain their own law",
    "source": "ARCHITECTURE §§5.2,5.3,13.1"
   },
@@ -535,12 +535,12 @@
    "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
   },
   "ARCHITECTURE-for-agents.md": {
-   "bytes": 19985,
-   "sha256": "cec7d29a7345d450d1b04543f4d5d94f9a60a056a7bf6179f173c03cee2e352e"
+   "bytes": 19996,
+   "sha256": "a4ff4122484758f23cea131b282ce594a9cde706cc1fba4151c08614243b9e9d"
   },
   "ARCHITECTURE.md": {
-   "bytes": 74822,
-   "sha256": "2f1a61d5488fc430a29b4e0e195582c07b95936762d3b86e28eafc1327c26fa1"
+   "bytes": 78655,
+   "sha256": "eb09646c45055cf442c30b061967dbaa9e3e22989ad09b9d867bc5947daa4610"
   },
   "OAP-COMMUNICATION-coding-agent.md": {
    "bytes": 7270,
@@ -563,8 +563,8 @@
    "sha256": "db624bb41b34d8263bc5745083d86e7db5bb8907816cd8725871e7225eb6ce9d"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 71781,
-   "sha256": "d600b7f3b189eef055b884d785f5d9207a3acdca1a80a9ee201a3a25e2501a2d"
+   "bytes": 72019,
+   "sha256": "7c97e9ce014e92323b0e295fbc9807fe173ad5ee386d45e6097978fc3cba4768"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,
@@ -598,7 +598,7 @@
  "layout_revision": "Owner-directed native migration and foreground-only coding dispatch, 2026-10-25",
  "schema_version": 1,
  "semantic_review": "Generator clause comparison recorded in DISTILLATION-MAP; not independent ICA",
- "strategic_core_bytes": 167748,
+ "strategic_core_bytes": 171581,
  "tokenizer": "UNMEASURED",
  "tokens": "UNMEASURED"
 }

@@ -99,6 +99,8 @@ from tests.test_capture_transport import (  # noqa: E402
     CLEAN_UNICODE,
     _assert_unicode_on_wire,
     _assert_wire_steps,
+    _assert_zero_edit_json,
+    _assert_zero_edit_sse,
     _run_child_bounded,
     _sse_baseline_utf8,
     _WireMain,
@@ -958,7 +960,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
         finally:
@@ -976,7 +978,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_sse(self, payload, CLEAN_UNICODE, content)
             self.assertEqual(harness.engine_calls, [CLEAN_UNICODE])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             _assert_unicode_on_wire(payload)
@@ -1058,7 +1060,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
         finally:
@@ -1080,7 +1082,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertGreaterEqual(wall, 0.28)
             self.assertLessEqual(wall, 2.0)
@@ -1102,7 +1104,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertGreaterEqual(wall, 0.55)
             self.assertLessEqual(wall, 2.5)
@@ -1129,7 +1131,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
         finally:
@@ -1175,7 +1177,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
             self.assertEqual(status1, 502)
             self.assertEqual(harness1.engine_calls, [])
             self.assertEqual(results["status"], 200)
-            self.assertEqual(results["payload"], content)
+            _assert_zero_edit_json(self, results["payload"], CLEAN, content)
             self.assertEqual(harness2.engine_calls, [CLEAN])
             # Nothing was recorded across the whole concurrent run:
             # h1 (expired) made zero reviewer calls, and h2's CLEAN
@@ -1207,7 +1209,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
         finally:
             harness.close()
         self.assertEqual(_guard_threads(), [])
@@ -1291,7 +1293,7 @@ class ProxyHeaderHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200, payload)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertGreaterEqual(wall, 0.45)
             self.assertLessEqual(wall, 2.0)
@@ -1331,7 +1333,10 @@ sys.path.insert(0, str(repo / "concept-verification"))
 # Trust the owned ephemeral certificate only inside this child.
 os.environ["SSL_CERT_FILE"] = sys.argv[2]
 
+import json as _json
+
 import proxy
+import repair_details as rd
 from qwen_client import ResponsesReviewer
 from tests.test_review_batch import (
     _FakeUpstream,
@@ -1357,6 +1362,29 @@ SSE_HEADERS = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
 
 def with_length(headers, length):
     return headers[: -len(b"\r\n")] + f"Content-Length: {length}\r\n\r\n".encode()
+
+
+def zero_edit_sse_ok(payload, source, text):
+    # Order 044-a: the zero-review success differs from the source only
+    # by the automatic zero-edit metadata (exact original, EMPTY edits).
+    expected = rd.build_complete(text, [], text, 0, 0)
+    def frames(raw):
+        return [
+            _json.loads(line[len(b"data: "):])
+            for line in raw.split(b"\n")
+            if line.startswith(b"data: ")
+        ]
+    got, want = frames(payload), frames(source)
+    if got[:-1] != want[:-1]:
+        return False
+    terminal = got[-1]
+    if terminal.get("type") != "response.completed":
+        return False
+    response = terminal["response"]
+    if response.get("llm_language_repair") != expected:
+        return False
+    del response["llm_language_repair"]
+    return response == want[-1]["response"]
 
 
 class _TlsMainServer(ThreadingHTTPServer):
@@ -1468,7 +1496,7 @@ def main():
     )
     cases["fast_sse"] = (
         status == 200
-        and payload == SSE
+        and zero_edit_sse_ok(payload, SSE, CLEAN_UNICODE)
         and not _FakeUpstream.recorded
         and engine == [CLEAN_UNICODE]
     )

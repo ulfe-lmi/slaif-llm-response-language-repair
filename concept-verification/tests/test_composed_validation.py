@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 import composed_validation  # noqa: E402
 import config  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from batch_review import (  # noqa: E402
     BatchProposal,
     BatchResult,
@@ -1205,8 +1206,19 @@ class HttpRoundTripTests(unittest.TestCase):
         )
         status, payload = harness.post(_contract_body(False, input_text=answer))
         self.assertEqual(status, 200)
-        # No accepted edit: the captured main body is returned exactly.
-        self.assertEqual(payload, _MainUpstream.source)
+        # No accepted edit (whole group rejected): the answer text is
+        # unchanged and the automatic metadata is complete with the
+        # exact original and EMPTY edits (order 044-a); every other
+        # parsed envelope field is preserved exactly.
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], answer)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+        )
+        base = json.loads(_MainUpstream.source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
     def test_json_compatible_pair_renders_repaired_text(self) -> None:
@@ -1240,7 +1252,36 @@ class HttpRoundTripTests(unittest.TestCase):
         )
         status, payload = harness.post(_contract_body(True, input_text=answer))
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        # No accepted edit: every frame before the terminal is
+        # byte-identical to the source stream, and the terminal
+        # response object gains exactly the automatic metadata with
+        # the exact original and EMPTY edits (order 044-a).
+        source = _MainUpstream.source
+        # Frame-by-frame (parsed) comparison: the no-edit stream is
+        # unchanged in every frame; the transform re-renders frames
+        # canonically, so the terminal response object is compared as
+        # parsed JSON - it gains exactly the automatic metadata with
+        # the exact original and EMPTY edits (order 044-a).
+        def frames(raw: bytes) -> list[dict]:
+            return [
+                json.loads(line[6:])
+                for line in raw.split(b"\n")
+                if line.startswith(b"data: ")
+            ]
+
+        got, want = frames(payload), frames(source)
+        self.assertEqual(len(got), len(want))
+        for got_frame, want_frame in zip(got[:-1], want[:-1]):
+            self.assertEqual(got_frame, want_frame)
+        self.assertEqual(got[-1]["type"], "response.completed")
+        response = got[-1]["response"]
+        self.assertEqual(response["output"][0]["content"][0]["text"], answer)
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+        )
+        del response["llm_language_repair"]
+        self.assertEqual(response, want[-1]["response"])
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
     def test_sse_compatible_pair_renders_repaired_answer(self) -> None:
@@ -1284,15 +1325,36 @@ class HttpRoundTripTests(unittest.TestCase):
         )
         status, payload = harness.post(_contract_body(False, input_text=answer))
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        # No accepted edit: answer text unchanged, automatic metadata
+        # complete with the exact original and EMPTY edits (order
+        # 044-a), every other parsed envelope field preserved.
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], answer)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+        )
+        base = json.loads(_MainUpstream.source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         # The SAME proxy instance then serves a healthy answer: zero
-        # detector candidates, zero review calls, raw envelope returned.
+        # detector candidates, zero review calls, and the completed
+        # envelope carries the automatic zero-edit metadata with the
+        # exact original.
         healthy = "to je je"
         _MainUpstream.source = _json_completed(healthy)
         status, payload = harness.post(_contract_body(False, input_text=healthy))
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], healthy)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(healthy, [], healthy, 0, 0),
+        )
+        base = json.loads(_MainUpstream.source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
 

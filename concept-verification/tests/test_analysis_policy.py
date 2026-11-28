@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 import analysis_policy  # noqa: E402
 import config  # noqa: E402
+import repair_details as rd  # noqa: E402
 import proxy  # noqa: E402
 from batch_review import BatchResult, BatchTarget  # noqa: E402
 from pandoc_protection import (  # noqa: E402
@@ -981,11 +982,12 @@ class ProxyRoundTripTests(unittest.TestCase):
         answer = "a" * 32769
         source = _json_completed(answer=answer)
         status, payload = self._post(source, stream=False)
-        # The EXACT captured raw main body is returned unchanged (not
-        # only decoded-text equality); status and content type are
-        # preserved and zero review work happens.
+        # The zero-suspicion answer is unchanged and the automatic
+        # metadata is complete with the exact original and EMPTY edits
+        # (order 044-a); every other parsed envelope field is
+        # preserved exactly, zero review work happens.
         self.assertEqual(status, 200)
-        self.assertEqual(payload, source)
+        _assert_zero_edit_envelope(self, payload, answer, source)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],
@@ -999,7 +1001,7 @@ class ProxyRoundTripTests(unittest.TestCase):
         )
         self.assertEqual(h_status, 200)
         self.assertEqual(h_type, "application/json")
-        self.assertEqual(h_body, source)
+        _assert_zero_edit_envelope(self, h_body, answer, source)
 
     def test_delayed_sse_oversize_bypass_exact_raw_bytes(self) -> None:
         answer = "a" * 40000
@@ -1039,7 +1041,10 @@ class ProxyRoundTripTests(unittest.TestCase):
         )
         status, payload = self._post(raw, stream=True)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, raw)
+        # Every frame is unchanged and the terminal response object
+        # gains exactly the automatic zero-edit metadata with the
+        # exact original (order 044-a); zero review work happens.
+        _assert_zero_edit_sse(self, payload, answer, raw)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],
@@ -1053,7 +1058,7 @@ class ProxyRoundTripTests(unittest.TestCase):
         )
         self.assertEqual(h_status, 200)
         self.assertEqual(h_type, "text/event-stream")
-        self.assertEqual(h_body, raw)
+        _assert_zero_edit_sse(self, h_body, answer, raw)
 
     def test_admitted_useful_repair_and_fresh_following_request(self) -> None:
         status, payload = self._post(_json_completed(answer=_USEFUL), False)
@@ -1064,6 +1069,13 @@ class ProxyRoundTripTests(unittest.TestCase):
         content = cast("list[object]", message["content"])
         part = cast("dict[str, object]", content[0])
         self.assertEqual(part["text"], _USEFUL_REPAIRED)
+        # The admitted useful repair carries the automatic metadata
+        # with the exact original and the single final applied edit
+        # (order 044-a).
+        self.assertEqual(
+            envelope.get("llm_language_repair"),
+            rd.build_complete(_USEFUL, [(0, 4, "repla")], _USEFUL_REPAIRED, 0, 0),
+        )
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         self.assertEqual(
             self.records[-1],
@@ -1091,17 +1103,68 @@ class ProxyRoundTripTests(unittest.TestCase):
         h_content = cast("list[object]", h_message["content"])
         h_part = cast("dict[str, object]", h_content[0])
         self.assertEqual(h_part["text"], _USEFUL_REPAIRED)
-        # The following fresh request works after the admitted pass.
+        # The following fresh request works after the admitted pass:
+        # the healthy answer is unchanged and carries the automatic
+        # zero-edit metadata with the exact original (order 044-a).
         status, payload = self._post(
             _json_completed(answer=_HEALTHY), False
         )
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _json_completed(answer=_HEALTHY))
+        envelope = json.loads(payload)
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], _HEALTHY)
+        self.assertEqual(
+            envelope.get("llm_language_repair"),
+            rd.build_complete(_HEALTHY, [], _HEALTHY, 0, 0),
+        )
+        base = json.loads(_json_completed(answer=_HEALTHY).decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],
             {"review_calls": 0, "reviewer_usage": "unknown"},
         )
+
+def _assert_zero_edit_envelope(self: object, payload: bytes, answer: str, source: bytes) -> None:
+    """Order 044-a reconciliation: the delivered completed JSON equals
+    the source envelope plus exactly the automatic zero-edit metadata
+    (exact original, EMPTY edits); every other parsed field preserved."""
+    envelope = json.loads(payload.decode("utf-8"))
+    self.assertEqual(envelope["output"][0]["content"][0]["text"], answer)
+    self.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(answer, [], answer, 0, 0),
+    )
+    base = json.loads(source.decode("utf-8"))
+    del envelope["llm_language_repair"]
+    self.assertEqual(envelope, base)
+
+
+def _assert_zero_edit_sse(self: object, payload: bytes, answer: str, source: bytes) -> None:
+    """Order 044-a reconciliation: every parsed SSE frame is unchanged
+    and the terminal response object gains exactly the automatic
+    zero-edit metadata (exact original, EMPTY edits)."""
+    def frames(raw: bytes) -> list[dict]:
+        return [
+            json.loads(line[6:])
+            for line in raw.split(b"\n")
+            if line.startswith(b"data: ")
+        ]
+
+    got, want = frames(payload), frames(source)
+    self.assertEqual(len(got), len(want))
+    for got_frame, want_frame in zip(got[:-1], want[:-1]):
+        self.assertEqual(got_frame, want_frame)
+    self.assertEqual(got[-1]["type"], "response.completed")
+    response = got[-1]["response"]
+    self.assertEqual(response["output"][0]["content"][0]["text"], answer)
+    self.assertEqual(
+        response["llm_language_repair"],
+        rd.build_complete(answer, [], answer, 0, 0),
+    )
+    del response["llm_language_repair"]
+    self.assertEqual(response, want[-1]["response"])
+
 
 class EnvelopeSemanticsBeforeGateTests(unittest.TestCase):
     """T8: incomplete/error/unsupported main semantics precede the
@@ -1177,10 +1240,22 @@ class EnvelopeSemanticsBeforeGateTests(unittest.TestCase):
         # Contrast: the SAME over-limit length inside a validated
         # COMPLETED envelope reaches the gate and records exactly one
         # analysis-bypass detail with zero review work.
-        source = _json_completed(answer="a" * 40000)
+        answer = "a" * 40000
+        source = _json_completed(answer=answer)
         status, payload = self._post_recording(source, False)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, source)
+        # The analysis-size bypass delivers the unchanged answer with
+        # the automatic zero-edit metadata (order 044-a) and still
+        # records exactly one analysis-bypass detail.
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], answer)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+        )
+        base = json.loads(source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(len(self.captured), 1)
         self.assertEqual(
@@ -1310,7 +1385,10 @@ class TraceEncodingBypassTests(unittest.TestCase):
         self.assertIsNone(self.harness.proxy_server.trace_dir)
         status, payload = self._post(self.harness, source)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, source)
+        # The unencodable bypass still carries the automatic metadata:
+        # the exact original (lone surrogate escaped on the wire) and
+        # EMPTY edits; the answer text is unchanged (order 044-a).
+        _assert_zero_edit_envelope(self, payload, "abc\ud800def", source)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],
@@ -1324,7 +1402,10 @@ class TraceEncodingBypassTests(unittest.TestCase):
         source = self._surrogate_completed("abc\ud800def")
         status, payload = self._post(self.harness, source)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, source)
+        # The unencodable bypass still carries the automatic metadata
+        # with the exact original and EMPTY edits (order 044-a); the
+        # one unencodable optional trace detail is still skipped.
+        _assert_zero_edit_envelope(self, payload, "abc\ud800def", source)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],
@@ -1340,7 +1421,7 @@ class TraceEncodingBypassTests(unittest.TestCase):
         )
         self.assertEqual(h_status, 200)
         self.assertEqual(h_type, "application/json")
-        self.assertEqual(h_body, source)
+        _assert_zero_edit_envelope(self, h_body, "abc\ud800def", source)
         self.assertEqual(self._trace_entries(), [])
 
     def test_ascii_size_bypass_trace_on_writes_canonical_trace_and_fresh(self) -> None:
@@ -1349,13 +1430,9 @@ class TraceEncodingBypassTests(unittest.TestCase):
         source = _json_completed(answer=answer)
         status, payload = self._post(self.harness, source)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, source)
-        self.assertEqual(_FakeUpstream.recorded, [])
-        self.assertEqual(
-            self.records[-1],
-            {"review_calls": 0, "reviewer_usage": "unknown"},
-        )
-        # The valid ASCII bypass writes its normal canonical trace.
+        # The valid ASCII bypass delivers the unchanged answer with
+        # the automatic zero-edit metadata (order 044-a) and writes
+        # its normal canonical trace.
         entries = self._trace_entries()
         self.assertEqual(len(entries), 1)
         trace = json.loads(entries[0].read_text())
@@ -1369,12 +1446,35 @@ class TraceEncodingBypassTests(unittest.TestCase):
         self.assertEqual(trace["candidates"], [])
         self.assertEqual(trace["reviewer_decisions"], [])
         self.assertEqual(trace["acceptance"], [])
-        # The following fresh request works after the traced bypass.
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], answer)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+        )
+        base = json.loads(source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
+        self.assertEqual(_FakeUpstream.recorded, [])
+        self.assertEqual(
+            self.records[-1],
+            {"review_calls": 0, "reviewer_usage": "unknown"},
+        )
+        # The following fresh request works after the traced bypass
+        # (unchanged answer plus the automatic zero-edit metadata).
         status, payload = self._post(
             self.harness, _json_completed(answer=_HEALTHY)
         )
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _json_completed(answer=_HEALTHY))
+        envelope = json.loads(payload.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], _HEALTHY)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(_HEALTHY, [], _HEALTHY, 0, 0),
+        )
+        base = json.loads(_json_completed(answer=_HEALTHY).decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(_FakeUpstream.recorded, [])
         self.assertEqual(
             self.records[-1],

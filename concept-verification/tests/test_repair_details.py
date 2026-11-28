@@ -1,13 +1,15 @@
 """EXPERIMENTAL / CONCEPT VERIFICATION / NOT PRODUCTION CODE.
 
-Focused units for the opt-in repair-details presentation module
-(order 041-a, requirements 1-4): header parsing, the strict final-
-applied-edit builder with its exact mapping proof, the bounded byte
-cap, the reserved-field collision rule and a wire-contract check that
-a selective standard-field parser ignores the extension.  Pure module
-tests: no HTTP, no engine, no corpus, no model calls.  The selective
-parser below is a wire-contract emulation - NOT installed-binary
-Codex evidence (order 041-a, requirement 7).
+Focused units for the repair-details presentation module (order
+041-a, requirements 2-4; order 044-a supersedes the caller opt-in):
+the retired legacy-header stripping (and the retirement of its
+parsing/rejection machinery), the strict final-applied-edit builder
+with its exact mapping proof, the bounded byte cap, the reserved-
+field collision rule and a wire-contract check that a selective
+standard-field parser ignores the extension.  Pure module tests: no
+HTTP, no engine, no corpus, no model calls.  The selective parser
+below is a wire-contract emulation - NOT installed-binary Codex
+evidence (order 041-a, requirement 7).
 """
 
 from __future__ import annotations
@@ -24,48 +26,24 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 
 
-class HeaderParsingTests(unittest.TestCase):
-    def test_absent_means_off(self) -> None:
-        self.assertEqual(rd.parse_details_values([]), 0)
+class RetiredHeaderTests(unittest.TestCase):
+    """Order 044-a: the opt-in negotiation machinery is retired -
+    only the case-insensitive stripping of the legacy header on
+    upstream forwarding routes remains."""
 
-    def test_single_zero_variants_mean_off(self) -> None:
-        for value in ("0", "0 ", " 0", "  0  "):
-            with self.subTest(value=value):
-                self.assertEqual(rd.parse_details_values([value]), 0)
-
-    def test_single_one_variants_mean_on(self) -> None:
-        for value in ("1", "1 ", " 1", "  1  "):
-            with self.subTest(value=value):
-                self.assertEqual(rd.parse_details_values([value]), 1)
-
-    def test_other_single_values_reject_fixed(self) -> None:
-        for value in ("2", "", "  ", "1 1", "01", "10", "true", "yes", "x"):
-            with self.subTest(value=value), self.assertRaises(rd.DetailsHeaderError):
-                rd.parse_details_values([value])
-
-    def test_duplicates_reject_even_when_equal_or_valid(self) -> None:
-        for values in (["1", "1"], ["0", "0"], ["0", "1"], ["1", "0", "1"]):
-            with self.subTest(values=values), self.assertRaises(rd.DetailsHeaderError):
-                rd.parse_details_values(values)
-
-    def test_rejection_is_fixed_and_content_free(self) -> None:
-        secret = "super-secret-value"
-        with self.assertRaises(rd.DetailsHeaderError) as ctx:
-            rd.parse_details_values([secret])
-        self.assertEqual(ctx.exception.reason, rd.REPAIR_DETAILS_HEADER_INVALID)
-        self.assertEqual(str(ctx.exception), rd.REPAIR_DETAILS_HEADER_INVALID)
-        self.assertNotIn(secret, str(ctx.exception))
-
-    def test_collection_is_case_insensitive_and_keeps_duplicates(self) -> None:
-        pairs = [
-            ("X-LLM-Language-Repair-Details", "1"),
-            ("Host", "x"),
-            ("x-llm-language-repair-details", "2"),
-            ("X-LLM-LANGUAGE-REPAIR-DETAILS", "3"),
-        ]
-        self.assertEqual(
-            rd.details_header_values(pairs), ["1", "2", "3"]
-        )
+    def test_parsing_and_rejection_machinery_is_retired(self) -> None:
+        for name in (
+            "parse_details_values",
+            "details_header_values",
+            "DetailsHeaderError",
+            "REPAIR_DETAILS_HEADER_INVALID",
+        ):
+            self.assertFalse(
+                hasattr(rd, name),
+                f"retired opt-in machinery still exposed: {name}",
+            )
+        # The header name itself remains as the stripping identity.
+        self.assertEqual(rd.DETAILS_HEADER, "X-LLM-Language-Repair-Details")
 
     def test_remove_strips_every_case_variant_and_preserves_rest(self) -> None:
         pairs = [

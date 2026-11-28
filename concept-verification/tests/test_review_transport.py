@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import qwen_client  # noqa: E402
+import repair_details as rd  # noqa: E402
 import review_transport as rt  # noqa: E402
 from batch_review import (  # noqa: E402
     REASON_HTTP_FAILED,
@@ -60,6 +61,7 @@ from qwen_client import ResponsesReviewer, ReviewerError  # noqa: E402
 from tests.test_capture_transport import (  # noqa: E402
     _BUILD_UNIGRAM,
     CLEAN,
+    EXPECTED_USEFUL,
     USEFUL,
     _sse_baseline_utf8,
 )
@@ -1586,6 +1588,14 @@ class ProxyIntegrationTests(unittest.TestCase):
         client.close()
         return response.status, result
 
+    @staticmethod
+    def _parsed_sse(payload: bytes) -> list[dict[str, object]]:
+        return [
+            json.loads(frame[6:])
+            for frame in payload.split(b"\n\n")
+            if frame
+        ]
+
     def _sse_main(self, source: bytes) -> int:
         class Main(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -1660,7 +1670,53 @@ class ProxyIntegrationTests(unittest.TestCase):
                 # Unicode paragraph are preserved exactly.
                 self.assertIn(b"`presenetliv`", result)
                 self.assertIn("\u00e9 \u20ac \U0001F600".encode(), result)
-                self.assertNotIn(b"presenetliv zapisano", result)
+                # The unprotected phrase survives only inside the
+                # exact automatic metadata; every delivered copy is
+                # repaired (order 044-a).
+                if stream:
+                    events = self._parsed_sse(result)
+                    response = events[-1]["response"]
+                    delivered = b"".join(
+                        (b"data: " + json.dumps(e, separators=(",", ":")).encode())
+                        for e in events[:-1]
+                    )
+                    source_events = self._parsed_sse(_sse_baseline_utf8(USEFUL))
+                    expected_response = dict(source_events[-1]["response"])
+                else:
+                    body = json.loads(result)
+                    response = body
+                    delivered = json.dumps(
+                        {
+                            k: v
+                            for k, v in body.items()
+                            if k != "llm_language_repair"
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    expected_response = json.loads(_json_completed(USEFUL))
+                # The terminal answer part is the complete expected
+                # edited envelope: both occurrences repaired, the
+                # protected code span and Unicode paragraph exact.
+                expected_response["output"][0]["content"][0]["text"] = (
+                    EXPECTED_USEFUL
+                )
+                rest = {
+                    k: v
+                    for k, v in response.items()
+                    if k != "llm_language_repair"
+                }
+                self.assertEqual(rest, expected_response)
+                self.assertEqual(
+                    response["llm_language_repair"],
+                    rd.build_complete(
+                        USEFUL,
+                        ((6, 17, "tako"), (34, 45, "tako")),
+                        EXPECTED_USEFUL,
+                        0,
+                        0,
+                    ),
+                )
+                self.assertNotIn(b"presenetliv zapisano", delivered)
 
     def test_chain_no_suspicion_zero_review_exact_bytes(self) -> None:
         self._review_main(_review_payload([_prop("t0")]))
@@ -1669,7 +1725,17 @@ class ProxyIntegrationTests(unittest.TestCase):
         proxy_server = self._harness(main_port)
         status, result = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
-        self.assertEqual(result, sse_source)
+        # Zero suspicion: every event value unchanged; the terminal
+        # response alone carries the automatic zero-edit metadata
+        # (order 044-a).
+        result_events = self._parsed_sse(result)
+        source_events = self._parsed_sse(sse_source)
+        self.assertEqual(result_events[:-1], source_events[:-1])
+        terminal = dict(source_events[-1])
+        response = dict(terminal["response"])
+        response["llm_language_repair"] = rd.build_complete(CLEAN, [], CLEAN, 0, 0)
+        terminal["response"] = response
+        self.assertEqual(result_events[-1], terminal)
         self.assertEqual(len(_FakeUpstream.recorded), 0)
 
     def test_chain_reviewer_hang_small_timeout_original_unknown_usage(self) -> None:
@@ -1682,7 +1748,16 @@ class ProxyIntegrationTests(unittest.TestCase):
         proxy_server = self._harness(main_port, timeout=0.7, usage_records=records)
         status, result = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
-        self.assertEqual(result, sse_source)
+        # The timed-out review accepts no edit: the exact original
+        # answer with the complete zero-edit metadata (order 044-a).
+        result_events = self._parsed_sse(result)
+        source_events = self._parsed_sse(sse_source)
+        self.assertEqual(result_events[:-1], source_events[:-1])
+        terminal = dict(source_events[-1])
+        response = dict(terminal["response"])
+        response["llm_language_repair"] = rd.build_complete(TEXT, [], TEXT, 0, 0)
+        terminal["response"] = response
+        self.assertEqual(result_events[-1], terminal)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         self.assertEqual(records, [{"review_calls": 1, "reviewer_usage": "unknown"}])
 
@@ -1746,7 +1821,16 @@ class ProxyIntegrationTests(unittest.TestCase):
         proxy_server = self._harness(main_port, timeout=0.7)
         status, result = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
-        self.assertEqual(result, _sse_baseline_utf8(TEXT))
+        # The timed-out review accepts no edit: the exact original
+        # answer with the complete zero-edit metadata (order 044-a).
+        result_events = self._parsed_sse(result)
+        source_events = self._parsed_sse(_sse_baseline_utf8(TEXT))
+        self.assertEqual(result_events[:-1], source_events[:-1])
+        terminal = dict(source_events[-1])
+        response = dict(terminal["response"])
+        response["llm_language_repair"] = rd.build_complete(TEXT, [], TEXT, 0, 0)
+        terminal["response"] = response
+        self.assertEqual(result_events[-1], terminal)
 
         _FakeUpstream.delay = 0.0
         _FakeUpstream.payload = _review_payload(
@@ -1756,7 +1840,34 @@ class ProxyIntegrationTests(unittest.TestCase):
         status, result = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
-        self.assertNotIn(b"presenetliv", result)
+        # Every delivered copy carries the repaired answer; the
+        # exact original survives only inside the automatic
+        # metadata (order 044-a).
+        result_events = self._parsed_sse(result)
+        response = result_events[-1]["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(
+                TEXT,
+                ((6, 17, "tako"), (34, 45, "tako")),
+                "To je tako zapisano, to je tako zapisano.",
+                0,
+                0,
+            ),
+        )
+        delivered = b"".join(
+            (b"data: " + json.dumps(e, separators=(",", ":")).encode())
+            for e in result_events[:-1]
+        )
+        self.assertNotIn(b"presenetliv", delivered)
+        rest = {k: v for k, v in response.items() if k != "llm_language_repair"}
+        self.assertNotIn("presenetliv", json.dumps(rest, ensure_ascii=False))
+        source_events = self._parsed_sse(_sse_baseline_utf8(TEXT))
+        expected_response = dict(source_events[-1]["response"])
+        expected_response["output"][0]["content"][0]["text"] = (
+            "To je tako zapisano, to je tako zapisano."
+        )
+        self.assertEqual(rest, expected_response)
         self.assertEqual(len(_FakeUpstream.recorded), 2)
 
     def test_chain_no_usage_carryover_between_batches(self) -> None:
@@ -1892,9 +2003,27 @@ class ProxyIntegrationTests(unittest.TestCase):
         # B's new body bytes flowed only after A had returned (reaped).
         self.assertGreaterEqual(b_first_byte_at, a_returned_at - 0.02)
         self.assertEqual(a_result["status"], 200)
-        self.assertEqual(a_result["result"], a_source)
+        # A's timed-out review accepts no edit: the exact original
+        # with the complete zero-edit metadata (order 044-a).
+        a_result_events = self._parsed_sse(cast(bytes, a_result["result"]))
+        a_source_events = self._parsed_sse(a_source)
+        self.assertEqual(a_result_events[:-1], a_source_events[:-1])
+        a_terminal = dict(a_source_events[-1])
+        a_response = dict(a_terminal["response"])
+        a_response["llm_language_repair"] = rd.build_complete(TEXT, [], TEXT, 0, 0)
+        a_terminal["response"] = a_response
+        self.assertEqual(a_result_events[-1], a_terminal)
+        # B's no-suspicion answer: every event value unchanged,
+        # zero-edit metadata on the terminal response.
         self.assertEqual(b_result["status"], 200)
-        self.assertEqual(b_result["result"], b_source)
+        b_result_events = self._parsed_sse(cast(bytes, b_result["result"]))
+        b_source_events = self._parsed_sse(b_source)
+        self.assertEqual(b_result_events[:-1], b_source_events[:-1])
+        b_terminal = dict(b_source_events[-1])
+        b_response = dict(b_terminal["response"])
+        b_response["llm_language_repair"] = rd.build_complete(CLEAN, [], CLEAN, 0, 0)
+        b_terminal["response"] = b_response
+        self.assertEqual(b_result_events[-1], b_terminal)
         # A made the one review attempt; B's no-suspicion answer made none.
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 

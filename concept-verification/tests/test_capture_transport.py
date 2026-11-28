@@ -89,6 +89,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from proxy import ProxyError, _bounded_read  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from tests.test_responses_contract import (  # noqa: E402
@@ -184,6 +185,48 @@ def _sse_baseline_utf8(text: str) -> bytes:
 
 def _with_content_length(headers: bytes, length: int) -> bytes:
     return headers[: -len(b"\r\n")] + f"Content-Length: {length}\r\n\r\n".encode()
+
+
+def _sse_frames(raw: bytes) -> list[dict[str, object]]:
+    return [
+        json.loads(line[len(b"data: "):])
+        for line in raw.split(b"\n")
+        if line.startswith(b"data: ")
+    ]
+
+
+def _assert_zero_edit_json(
+    case: unittest.TestCase, payload: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(payload.decode("utf-8"))
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source.decode("utf-8")))
+
+
+def _assert_zero_edit_sse(
+    case: unittest.TestCase, payload: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: every non-terminal SSE frame is parsed-equal to the
+    source; the terminal response equals the source terminal response
+    plus exactly the automatic zero-edit metadata."""
+    got, want = _sse_frames(payload), _sse_frames(source)
+    case.assertEqual(got[:-1], want[:-1])
+    terminal = got[-1]
+    case.assertEqual(terminal["type"], "response.completed")
+    response = terminal["response"]
+    case.assertEqual(
+        response["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del response["llm_language_repair"]
+    case.assertEqual(response, want[-1]["response"])
 
 
 def _start(
@@ -813,7 +856,10 @@ class CaptureHttpTests(unittest.TestCase):
                     review=_review_payload([_prop("t0")]),
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(payload, content)
+                if stream:
+                    _assert_zero_edit_sse(self, payload, CLEAN, content)
+                else:
+                    _assert_zero_edit_json(self, payload, CLEAN, content)
                 self.assertEqual(len(_FakeUpstream.recorded), 0)
                 self.assertEqual(harness.engine_calls, [CLEAN])
             finally:
@@ -830,7 +876,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
         finally:
@@ -851,7 +897,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
         finally:
@@ -877,7 +923,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
         finally:
@@ -945,7 +991,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_json(self, payload, CLEAN, content)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
             self.assertGreaterEqual(wall, 0.3)
@@ -974,6 +1020,21 @@ class CaptureHttpTests(unittest.TestCase):
                 self.assertEqual(harness.engine_calls, [])
             finally:
                 harness.close()
+
+    def _zero_edit(
+        self,
+        case: "CaptureHttpTests",
+        payload: bytes,
+        content: bytes,
+        answer: str,
+        stream: bool,
+    ) -> None:
+        # Order 044-a: the zero-review success differs from the source
+        # only by the automatic zero-edit metadata.
+        if stream:
+            _assert_zero_edit_sse(case, payload, answer, content)
+        else:
+            _assert_zero_edit_json(case, payload, answer, content)
 
     def _split_identical(
         self,
@@ -1010,7 +1071,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(whole_payload, content)
+            self._zero_edit(self, whole_payload, content, answer, stream)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [answer])
             status, split_payload, _wall = harness.post(
@@ -1018,7 +1079,7 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(split_payload, content)
+            self._zero_edit(self, split_payload, content, answer, stream)
             self.assertEqual(whole_payload, split_payload)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [answer])
@@ -1137,7 +1198,11 @@ class CaptureHttpTests(unittest.TestCase):
                 review=_review_payload([_prop("t0")]),
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_sse(self, payload, CLEAN, content)
+            # The declared framing delivered the trailing comment too.
+            self.assertTrue(
+                payload.endswith(b": preserved trailing comment\n\n"), payload[-80:]
+            )
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
         finally:
@@ -1156,7 +1221,7 @@ class CaptureHttpTests(unittest.TestCase):
             )
             self.assertLess(time.monotonic() - started, 0.9)
             self.assertEqual(status, 200)
-            self.assertEqual(payload, content)
+            _assert_zero_edit_sse(self, payload, CLEAN, content)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine_calls, [CLEAN])
         finally:
@@ -1399,7 +1464,10 @@ sys.path.insert(0, str(repo / "concept-verification"))
 # Trust the owned ephemeral certificate only inside this child.
 os.environ["SSL_CERT_FILE"] = sys.argv[2]
 
+import json as _json
+
 import proxy
+import repair_details as rd
 from qwen_client import ResponsesReviewer
 from tests.test_review_batch import (
     _FakeUpstream,
@@ -1429,6 +1497,35 @@ JSON_HEADERS = (
 
 def with_length(headers, length):
     return headers[: -len(b"\r\n")] + f"Content-Length: {length}\r\n\r\n".encode()
+
+
+def zero_edit_ok(payload, source, text, stream):
+    # Order 044-a: the zero-review success differs from the source only
+    # by the automatic zero-edit metadata (exact original, EMPTY edits).
+    expected = rd.build_complete(text, [], text, 0, 0)
+    if stream:
+        def frames(raw):
+            return [
+                _json.loads(line[len(b"data: "):])
+                for line in raw.split(b"\n")
+                if line.startswith(b"data: ")
+            ]
+        got, want = frames(payload), frames(source)
+        if got[:-1] != want[:-1]:
+            return False
+        terminal = got[-1]
+        if terminal.get("type") != "response.completed":
+            return False
+        response = terminal["response"]
+        if response.get("llm_language_repair") != expected:
+            return False
+        del response["llm_language_repair"]
+        return response == want[-1]["response"]
+    envelope = _json.loads(payload)
+    if envelope.get("llm_language_repair") != expected:
+        return False
+    del envelope["llm_language_repair"]
+    return envelope == _json.loads(source)
 
 
 class _TlsMain(BaseHTTPRequestHandler):
@@ -1511,7 +1608,9 @@ def main():
         ((0.0, with_length(SSE_HEADERS, len(SSE)) + SSE),), True
     )
     cases["whole_length_sse"] = (
-        status == 200 and payload == SSE and not _FakeUpstream.recorded
+        status == 200
+        and zero_edit_ok(payload, SSE, CLEAN_UNICODE, True)
+        and not _FakeUpstream.recorded
     )
     # (b) 3-byte euro sign split across the wire with TLS delays.
     at = SSE.index("\u20ac".encode())
@@ -1524,7 +1623,9 @@ def main():
         True,
     )
     cases["split_three_byte_sse"] = (
-        status == 200 and payload == SSE and not _FakeUpstream.recorded
+        status == 200
+        and zero_edit_ok(payload, SSE, CLEAN_UNICODE, True)
+        and not _FakeUpstream.recorded
     )
     # (c) 4-byte emoji split across the wire with TLS delays.
     at = SSE.index("\U0001F600".encode())
@@ -1537,7 +1638,9 @@ def main():
         True,
     )
     cases["split_four_byte_sse"] = (
-        status == 200 and payload == SSE and not _FakeUpstream.recorded
+        status == 200
+        and zero_edit_ok(payload, SSE, CLEAN_UNICODE, True)
+        and not _FakeUpstream.recorded
     )
     # (d) chunked JSON with a byte-by-byte fragmented chunk-size line.
     size_line = format(len(JSON), "x").encode() + b"\r\n"
@@ -1556,7 +1659,9 @@ def main():
         False,
     )
     cases["fragmented_chunk_size_json"] = (
-        status == 200 and payload == JSON and not _FakeUpstream.recorded
+        status == 200
+        and zero_edit_ok(payload, JSON, CLEAN_UNICODE, False)
+        and not _FakeUpstream.recorded
     )
     for server in (proxy_server, main_server, review_server):
         server.shutdown()
