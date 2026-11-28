@@ -43,6 +43,7 @@ import capture_transport  # noqa: E402
 import header_transport  # noqa: E402
 import pandoc_protection  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 import request_lifecycle  # noqa: E402
 import review_transport  # noqa: E402
 import upstream_setup  # noqa: E402
@@ -2599,8 +2600,41 @@ class _ProxyIntegrationTests(unittest.TestCase):
         self.assertTrue(
             headers.get("content-type", "").startswith("text/event-stream")
         )
-        self.assertIn(b"To je tako zapisano, to je tako zapisano.", body)
-        self.assertNotIn(b"presenetliv", body)
+        repaired = "To je tako zapisano, to je tako zapisano."
+        self.assertIn(repaired.encode("utf-8"), body)
+        events = [
+            json.loads(line[6:])
+            for line in body.decode("utf-8").splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(
+            events[0],
+            {"type": "response.output_text.delta", "item_id": "m", "delta": repaired},
+        )
+        self.assertEqual(events[-1]["type"], "response.completed")
+        response = events[-1]["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(
+                TEXT, ((6, 17, "tako"), (34, 45, "tako")), repaired, 0, 0
+            ),
+        )
+        self.assertEqual(response["usage"], {"total_tokens": 4})
+        self.assertEqual(
+            response["output"],
+            [
+                {
+                    "type": "message",
+                    "id": "m",
+                    "role": "assistant",
+                    "status": "completed",
+                    "output_index": 0,
+                    "content": [
+                        {"type": "output_text", "text": repaired, "content_index": 0}
+                    ],
+                }
+            ],
+        )
         self.assertEqual(len(main_requests), 1)
         self.assertEqual(len(review_requests), 1)
         self.assertEqual(

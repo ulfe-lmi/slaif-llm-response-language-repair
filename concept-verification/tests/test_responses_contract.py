@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from batch_review import BatchProposal, BatchTarget  # noqa: E402
 from pandoc_protection import PandocSpec  # noqa: E402
 from review_policy import DEFAULT_POLICY, ReviewPolicy  # noqa: E402
@@ -108,6 +109,17 @@ _DECLARATION_POSITIVE: dict[str, object] = {
     "conversation": None,
     "incomplete_details": None,
 }
+
+# Order 044-a: the standard TEXT fixture's automatic accepted-edit
+# extension (both occurrences replaced by "tako") and the exact
+# zero-edit extension for a clean answer.
+_TWO_TAKO_EDITS: tuple[tuple[int, int, str], ...] = (
+    (6, 17, "tako"),
+    (34, 45, "tako"),
+)
+
+def _two_tako_complete() -> dict[str, object]:
+    return rd.build_complete(TEXT, _TWO_TAKO_EDITS, _CLEAN_ANSWER, 0, 0)
 
 
 def _keep_only(sentence: str, targets: tuple[BatchTarget, ...]) -> dict[str, BatchProposal]:
@@ -420,7 +432,15 @@ class ContractHttpTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(True))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            self.assertNotIn(b"presenetliv", payload)
+            # Order 044-a: the exact original answer now appears exactly
+            # twice, inside the automatic terminal extension only; the
+            # answer frames themselves must not carry it.
+            frames = [f for f in payload.split(b"\n\n") if f]
+            self.assertNotIn(b"presenetliv", b"\n\n".join(frames[:-1]))
+            terminal = json.loads(frames[-1].split(b"data: ", 1)[1])
+            self.assertEqual(
+                terminal["response"]["llm_language_repair"], _two_tako_complete()
+            )
             self.assertEqual(payload.count(b"To je tako zapisano, to je tako zapisano."), 4)
         finally:
             _MainUpstream.content_type = "application/json"
@@ -779,7 +799,14 @@ class ContractHttpTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(True))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            self.assertNotIn(b"presenetliv", payload)
+            # Order 044-a: the exact original answer now appears exactly
+            # twice, inside the automatic terminal extension only.
+            frames = [f for f in payload.split(b"\n\n") if f]
+            self.assertNotIn(b"presenetliv", b"\n\n".join(frames[:-1]))
+            terminal = json.loads(frames[-1].split(b"data: ", 1)[1])
+            self.assertEqual(
+                terminal["response"]["llm_language_repair"], _two_tako_complete()
+            )
             self.assertEqual(
                 payload.count(b"To je tako zapisano, to je tako zapisano."), 4
             )
@@ -1015,7 +1042,19 @@ class ContractHttpTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            self.assertEqual(payload, source)
+            # Order 044-a: no accepted edit - the unchanged answer
+            # carries the automatic metadata with the exact original
+            # and EMPTY edits; every other parsed field preserved.
+            envelope = json.loads(payload.decode("utf-8"))
+            self.assertEqual(
+                envelope["output"][0]["content"][0]["text"], TEXT
+            )
+            self.assertEqual(
+                envelope["llm_language_repair"],
+                rd.build_complete(TEXT, [], TEXT, 0, 0),
+            )
+            del envelope["llm_language_repair"]
+            self.assertEqual(envelope, json.loads(source.decode("utf-8")))
         finally:
             harness.close()
 
@@ -1028,10 +1067,14 @@ class ContractHttpTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            # The preserved echo carries both original occurrences; the
-            # repaired answer contributes none.
-            self.assertEqual(payload.count(b"presenetliv"), 2)
+            # The preserved echo carries both original occurrences and the
+            # Order 044-a automatic extension adds the exact original text
+            # twice more; the repaired answer contributes none.
             body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], _two_tako_complete()
+            )
+            self.assertEqual(payload.count(b"presenetliv"), 4)
             self.assertEqual(
                 body["output"][0]["content"][0]["text"],
                 "To je tako zapisano, to je tako zapisano.",
@@ -1083,7 +1126,12 @@ class ContractHttpTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            self.assertNotIn(b"presenetliv", payload)
+            # Order 044-a: the exact original is now carried only in the
+            # automatic extension, never in any other response field.
+            body = json.loads(payload)
+            self.assertEqual(body["llm_language_repair"], _two_tako_complete())
+            rest = {k: v for k, v in body.items() if k != "llm_language_repair"}
+            self.assertNotIn("presenetliv", json.dumps(rest, ensure_ascii=False))
         finally:
             harness.close()
 
@@ -1099,7 +1147,19 @@ class ContractHttpTests(unittest.TestCase):
             )
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
-            self.assertEqual(payload, source)
+            # Order 044-a: the whole answer returns the original; the
+            # automatic metadata carries the exact original and EMPTY
+            # edits (no accepted edit survived the invalid batch).
+            envelope = json.loads(payload.decode("utf-8"))
+            self.assertEqual(
+                envelope["output"][0]["content"][0]["text"], TEXT
+            )
+            self.assertEqual(
+                envelope["llm_language_repair"],
+                rd.build_complete(TEXT, [], TEXT, 0, 0),
+            )
+            del envelope["llm_language_repair"]
+            self.assertEqual(envelope, json.loads(source.decode("utf-8")))
             self.assertEqual(len(_FakeUpstream.recorded), 1)
         finally:
             harness.close()
@@ -1114,7 +1174,19 @@ class ContractHttpTests(unittest.TestCase):
             _FakeUpstream.payload = b'{"broken": true}'
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
-            self.assertEqual(payload, source)
+            # Order 044-a: the failed reviewer delivers the original
+            # with the automatic metadata (exact original, EMPTY
+            # edits); usage stays unknown, not fabricated.
+            envelope = json.loads(payload.decode("utf-8"))
+            self.assertEqual(
+                envelope["output"][0]["content"][0]["text"], TEXT
+            )
+            self.assertEqual(
+                envelope["llm_language_repair"],
+                rd.build_complete(TEXT, [], TEXT, 0, 0),
+            )
+            del envelope["llm_language_repair"]
+            self.assertEqual(envelope, json.loads(source.decode("utf-8")))
             self.assertEqual(records, [{"review_calls": 1, "reviewer_usage": "unknown"}])
         finally:
             harness.close()
@@ -1267,7 +1339,13 @@ class ContractHttpTests(unittest.TestCase):
                 _contract_body(False, input_text=_CLEAN_ANSWER)
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, _json_completed(answer=_CLEAN_ANSWER))
+            # Order 044-a: the zero-review clean answer still carries
+            # exactly the automatic zero-edit metadata.
+            envelope = json.loads(_json_completed(answer=_CLEAN_ANSWER))
+            envelope["llm_language_repair"] = rd.build_complete(
+                _CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0
+            )
+            self.assertEqual(payload, proxy._safe_json_dumps(envelope))
             self.assertEqual(len(records), 2)
             self.assertEqual(records[1], {"review_calls": 0, "reviewer_usage": "unknown"})
         finally:
@@ -1281,7 +1359,12 @@ class ContractHttpTests(unittest.TestCase):
             _FakeUpstream.payload = _review_payload([_prop("t1"), _prop("t0")])
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
-            self.assertNotIn(b"presenetliv", payload)
+            # Order 044-a: the exact original is now carried only in the
+            # automatic extension, never in any other response field.
+            body = json.loads(payload)
+            self.assertEqual(body["llm_language_repair"], _two_tako_complete())
+            rest = {k: v for k, v in body.items() if k != "llm_language_repair"}
+            self.assertNotIn("presenetliv", json.dumps(rest, ensure_ascii=False))
             self.assertEqual(
                 records, [{"review_calls": 1, "reviewer_usage": "unknown"}]
             )
@@ -1298,7 +1381,12 @@ class ContractHttpTests(unittest.TestCase):
             _FakeUpstream.payload = _review_payload([_prop("t1"), _prop("t0")])
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
-            self.assertNotIn(b"presenetliv", payload)
+            # Order 044-a: the exact original is now carried only in the
+            # automatic extension, never in any other response field.
+            body = json.loads(payload)
+            self.assertEqual(body["llm_language_repair"], _two_tako_complete())
+            rest = {k: v for k, v in body.items() if k != "llm_language_repair"}
+            self.assertNotIn("presenetliv", json.dumps(rest, ensure_ascii=False))
         finally:
             harness.close()
 
@@ -1454,7 +1542,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1471,7 +1564,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1496,7 +1594,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1514,7 +1617,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1537,7 +1645,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1555,7 +1668,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1578,7 +1696,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
-            self.assertEqual(json.loads(payload), self._expected_json_body(TEXT))
+            body = json.loads(payload)
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
             harness.close()
 
@@ -1617,6 +1740,11 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(part["content_index"], 0)
             # logprobs absent
             self.assertNotIn("logprobs", part)
+            # The automatic zero-edit extension is the only addition.
+            self.assertEqual(
+                body["llm_language_repair"], rd.build_complete(TEXT, [], TEXT, 0, 0)
+            )
+            del body["llm_language_repair"]
             # Whole independent expected value (no extra/missing keys).
             self.assertEqual(body, self._expected_json_body(TEXT))
         finally:
@@ -1624,7 +1752,9 @@ class LogprobsRemovalTests(unittest.TestCase):
 
     def test_json_no_logprobs_no_edit_byte_identical(self) -> None:
         # No logprobs present and no edit (valid aligned keep batch, one
-        # review round trip): output is byte-identical to input.
+        # review round trip): the answer text and every parsed field
+        # are unchanged; the automatic zero-edit metadata is the only
+        # expected difference (order 044-a).
         raw = self._json_body(
             {"type": "output_text", "text": TEXT, "content_index": 0}
         )
@@ -1635,7 +1765,16 @@ class LogprobsRemovalTests(unittest.TestCase):
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
-            self.assertEqual(payload, raw)
+            envelope = json.loads(payload.decode("utf-8"))
+            self.assertEqual(
+                envelope["output"][0]["content"][0]["text"], TEXT
+            )
+            self.assertEqual(
+                envelope["llm_language_repair"],
+                rd.build_complete(TEXT, [], TEXT, 0, 0),
+            )
+            del envelope["llm_language_repair"]
+            self.assertEqual(envelope, json.loads(raw.decode("utf-8")))
         finally:
             harness.close()
 
@@ -1720,6 +1859,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(TEXT)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, [], TEXT, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -1792,6 +1934,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(TEXT)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, [], TEXT, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -1863,6 +2008,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(TEXT)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, [], TEXT, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -1927,6 +2075,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(TEXT)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, [], TEXT, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -1989,6 +2140,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(TEXT)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, [], TEXT, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -2021,9 +2175,13 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertNotIn(b"logprobs", payload)
+            body = json.loads(payload)
             self.assertEqual(
-                json.loads(payload), self._expected_json_body(_CLEAN_ANSWER)
+                body["llm_language_repair"],
+                rd.build_complete(_CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0),
             )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(_CLEAN_ANSWER))
         finally:
             harness.close()
 
@@ -2097,6 +2255,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(_CLEAN_ANSWER)],
+                            "llm_language_repair": rd.build_complete(
+                                _CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -2129,9 +2290,13 @@ class LogprobsRemovalTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertNotIn(b"logprobs", payload)
+            body = json.loads(payload)
             self.assertEqual(
-                json.loads(payload), self._expected_json_body(_TEXT_EDITED_T0)
+                body["llm_language_repair"],
+                rd.build_complete(TEXT, ((6, 17, "tako"),), _TEXT_EDITED_T0, 0, 0),
             )
+            del body["llm_language_repair"]
+            self.assertEqual(body, self._expected_json_body(_TEXT_EDITED_T0))
         finally:
             harness.close()
 
@@ -2207,6 +2372,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                             "id": "r",
                             "status": "completed",
                             "output": [self._msg(_TEXT_EDITED_T0)],
+                            "llm_language_repair": rd.build_complete(
+                                TEXT, ((6, 17, "tako"),), _TEXT_EDITED_T0, 0, 0
+                            ),
                         },
                     },
                 ],
@@ -2254,11 +2422,15 @@ class LogprobsRemovalTests(unittest.TestCase):
             separators=(",", ":"),
         ).encode()
 
-    def _expected_matrix_json(self, text: str) -> dict[str, object]:
+    def _expected_matrix_json(
+        self, text: str, extension: dict[str, object] | None = None
+    ) -> dict[str, object]:
         # Independent whole-value oracle: the defined logprobs never
         # appear in the output part; usage/IDs/completion and the
-        # same-named metadata echo are exact.
-        return {
+        # same-named metadata echo are exact; the optional argument is
+        # the exact automatic llm_language_repair expectation
+        # (order 044-a).
+        value: dict[str, object] = {
             "object": "response",
             "id": "resp-matrix",
             "status": "completed",
@@ -2280,6 +2452,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                 }
             ],
         }
+        if extension is not None:
+            value["llm_language_repair"] = extension
+        return value
 
     def _matrix_sse_stream(self, text: str, logprobs: object) -> bytes:
         part: dict[str, object] = {"type": "output_text", "text": text}
@@ -2336,11 +2511,36 @@ class LogprobsRemovalTests(unittest.TestCase):
             *[json.dumps(event, separators=(",", ":")).encode() for event in events]
         )
 
-    def _expected_matrix_sse(self, text: str) -> list[dict[str, object]]:
+    def _expected_matrix_sse(
+        self,
+        text: str,
+        extension: dict[str, object] | None = None,
+    ) -> list[dict[str, object]]:
         # Independent whole-value oracle for the four established
         # consistent copies: defined logprobs never appear; usage/IDs/
         # completion and the same-named metadata echo are exact.
         part = {"type": "output_text", "text": text}
+        terminal_response: dict[str, object] = {
+            "object": "response",
+            "id": "resp-matrix",
+            "status": "completed",
+            "created_at": 1700000000,
+            "completed_at": 1700000001,
+            "usage": dict(_MATRIX_USAGE),
+            "metadata": dict(_MATRIX_METADATA),
+            "output": [
+                {
+                    "type": "message",
+                    "id": "m",
+                    "role": "assistant",
+                    "status": "completed",
+                    "output_index": 0,
+                    "content": [dict(part)],
+                }
+            ],
+        }
+        if extension is not None:
+            terminal_response["llm_language_repair"] = extension
         return [
             {"type": "response.output_text.delta", "item_id": "m", "delta": text},
             {"type": "response.content_part.done", "item_id": "m", "part": dict(part)},
@@ -2356,31 +2556,14 @@ class LogprobsRemovalTests(unittest.TestCase):
             },
             {
                 "type": "response.completed",
-                "response": {
-                    "object": "response",
-                    "id": "resp-matrix",
-                    "status": "completed",
-                    "created_at": 1700000000,
-                    "completed_at": 1700000001,
-                    "usage": dict(_MATRIX_USAGE),
-                    "metadata": dict(_MATRIX_METADATA),
-                    "output": [
-                        {
-                            "type": "message",
-                            "id": "m",
-                            "role": "assistant",
-                            "status": "completed",
-                            "output_index": 0,
-                            "content": [dict(part)],
-                        }
-                    ],
-                },
+                "response": terminal_response,
             },
         ]
 
     def test_json_value_matrix_clean_and_edit(self) -> None:
         # JSON: all eight values x (clean zero-review, accepted-edit
-        # one-review) through the real HTTP chain.
+        # one-review) through the real HTTP chain; the exact automatic
+        # metadata (order 044-a) is part of the expected value.
         for logprobs in _LOGPROBS_MATRIX_VALUES:
             with self.subTest(value=self._matrix_label(logprobs), mode="clean-zero-review"):
                 harness = _Harness()
@@ -2391,11 +2574,14 @@ class LogprobsRemovalTests(unittest.TestCase):
                     status, payload = harness.post(_contract_body(False, _CLEAN_ANSWER))
                     self.assertEqual(status, 200)
                     self.assertEqual(len(_FakeUpstream.recorded), 0)
-                    if logprobs is _ABSENT:
-                        # No removal and no edit: exact raw bytes.
-                        self.assertEqual(payload, raw)
                     self.assertEqual(
-                        json.loads(payload), self._expected_matrix_json(_CLEAN_ANSWER)
+                        json.loads(payload),
+                        self._expected_matrix_json(
+                            _CLEAN_ANSWER,
+                            extension=rd.build_complete(
+                                _CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0
+                            ),
+                        ),
                     )
                 finally:
                     harness.close()
@@ -2409,7 +2595,14 @@ class LogprobsRemovalTests(unittest.TestCase):
                     self.assertEqual(status, 200)
                     self.assertEqual(len(_FakeUpstream.recorded), 1)
                     self.assertEqual(
-                        json.loads(payload), self._expected_matrix_json(_TEXT_EDITED_T0)
+                        json.loads(payload),
+                        self._expected_matrix_json(
+                            _TEXT_EDITED_T0,
+                            extension=rd.build_complete(
+                                TEXT, [(6, 17, "tako")],
+                                _TEXT_EDITED_T0, 0, 0,
+                            ),
+                        ),
                     )
                 finally:
                     harness.close()
@@ -2417,7 +2610,8 @@ class LogprobsRemovalTests(unittest.TestCase):
     def test_sse_value_matrix_clean_and_edit(self) -> None:
         # SSE: all eight values x (clean zero-review, accepted-edit
         # one-review) through the real HTTP chain; all four consistent
-        # copies asserted as whole parsed events.
+        # copies asserted as whole parsed events, with the exact
+        # automatic metadata in the terminal response (order 044-a).
         for logprobs in _LOGPROBS_MATRIX_VALUES:
             with self.subTest(value=self._matrix_label(logprobs), mode="clean-zero-review"):
                 harness = _Harness()
@@ -2429,11 +2623,14 @@ class LogprobsRemovalTests(unittest.TestCase):
                     status, payload = harness.post(_contract_body(True, _CLEAN_ANSWER))
                     self.assertEqual(status, 200)
                     self.assertEqual(len(_FakeUpstream.recorded), 0)
-                    if logprobs is _ABSENT:
-                        # No removal and no edit: exact raw bytes.
-                        self.assertEqual(payload, raw)
                     self.assertEqual(
-                        self._sse_events(payload), self._expected_matrix_sse(_CLEAN_ANSWER)
+                        self._sse_events(payload),
+                        self._expected_matrix_sse(
+                            _CLEAN_ANSWER,
+                            extension=rd.build_complete(
+                                _CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0
+                            ),
+                        ),
                     )
                 finally:
                     _MainUpstream.content_type = "application/json"
@@ -2449,7 +2646,14 @@ class LogprobsRemovalTests(unittest.TestCase):
                     self.assertEqual(status, 200)
                     self.assertEqual(len(_FakeUpstream.recorded), 1)
                     self.assertEqual(
-                        self._sse_events(payload), self._expected_matrix_sse(_TEXT_EDITED_T0)
+                        self._sse_events(payload),
+                        self._expected_matrix_sse(
+                            _TEXT_EDITED_T0,
+                            extension=rd.build_complete(
+                                TEXT, [(6, 17, "tako")],
+                                _TEXT_EDITED_T0, 0, 0,
+                            ),
+                        ),
                     )
                 finally:
                     _MainUpstream.content_type = "application/json"
@@ -2595,6 +2799,12 @@ class LogprobsRemovalTests(unittest.TestCase):
             # The answer text must be preserved (lone surrogate intact)
             body = json.loads(payload)
             self.assertEqual(body["output"][0]["content"][0]["text"], "abc\ud800def")
+            # Complete zero-edit extension with the exact decoded original.
+            self.assertEqual(
+                body["llm_language_repair"],
+                rd.build_complete("abc\ud800def", [], "abc\ud800def", 0, 0),
+            )
+            del body["llm_language_repair"]
             # Whole expected value: removal only, surrogate preserved.
             expected = self._expected_json_body("abc\ud800def")
             self.assertEqual(body, expected)
@@ -2622,6 +2832,11 @@ class LogprobsRemovalTests(unittest.TestCase):
             body = json.loads(payload)
             self.assertEqual(body["metadata"]["k"], "x\ud800y")
             self.assertEqual(body["output"][0]["content"][0]["text"], _CLEAN_ANSWER)
+            self.assertEqual(
+                body["llm_language_repair"],
+                rd.build_complete(_CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0),
+            )
+            del body["llm_language_repair"]
             self.assertEqual(
                 body,
                 {
@@ -2849,6 +3064,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                                     ],
                                 }
                             ],
+                            "llm_language_repair": rd.build_complete(
+                                "abc\ud800def", [], "abc\ud800def", 0, 0
+                            ),
                         },
                     },
                 ],
@@ -2914,6 +3132,9 @@ class LogprobsRemovalTests(unittest.TestCase):
                                     ],
                                 }
                             ],
+                            "llm_language_repair": rd.build_complete(
+                                _CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0
+                            ),
                         },
                     },
                 ],

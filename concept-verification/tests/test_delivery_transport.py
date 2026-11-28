@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT))
 
 import delivery_transport  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from batch_review import BatchResult, BatchTarget  # noqa: E402
 from config import (  # noqa: E402
     CLIENT_DELIVERY_TIMEOUT_SECONDS,
@@ -130,6 +131,16 @@ def _guard_observations() -> tuple[
 
 def _stall_answer() -> str:
     return (CLEAN + " ") * _STALL_N
+
+
+def _expected_completed_json(source: bytes, answer: str) -> bytes:
+    """Order 044-a: the exact completed JSON wire envelope delivered
+    for a zero-edit answer: the source envelope plus exactly the
+    automatic zero-edit metadata, serialized with the proxy's own
+    fallback-safe serializer."""
+    envelope = json.loads(source.decode("utf-8"))
+    envelope["llm_language_repair"] = rd.build_complete(answer, [], answer, 0, 0)
+    return proxy._safe_json_dumps(envelope)
 
 
 class _WriterLike(Protocol):
@@ -921,7 +932,7 @@ class DeliveryNativeProxyTests(unittest.TestCase):
                     # unchanged on it; zero suspicion -> zero review).
                     answer = "a" * 500_000
                     _MainUpstream.source = _json_completed(answer)
-                    expected = _MainUpstream.source
+                    expected = _expected_completed_json(_MainUpstream.source, answer)
                     body = _contract_body(False, input_text=CLEAN)
                     line, headers = _request_parts(body)
                     sock = socket.socket()
@@ -1262,7 +1273,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
                 delay_patch, phases = self._delayed_write(first, {1: 1.3})
                 try:
                     _MainUpstream.source = _json_completed(CLEAN)
-                    expected = _MainUpstream.source
+                    expected = _expected_completed_json(_MainUpstream.source, CLEAN)
                     with guard_patch, delay_patch:
                         client = http.client.HTTPConnection(
                             "127.0.0.1", harness.proxy_port, timeout=10
@@ -1336,7 +1347,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
                 )
                 try:
                     _MainUpstream.source = _json_completed(CLEAN)
-                    expected = _MainUpstream.source
+                    expected = _expected_completed_json(_MainUpstream.source, CLEAN)
                     with guard_patch, delay_patch:
                         client = http.client.HTTPConnection(
                             "127.0.0.1", harness.proxy_port, timeout=10
@@ -1420,7 +1431,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
                 delay_patch, phases = self._delayed_write(first, {2: 1.3})
                 try:
                     _MainUpstream.source = _json_completed(CLEAN)
-                    expected = _MainUpstream.source
+                    expected = _expected_completed_json(_MainUpstream.source, CLEAN)
                     with guard_patch, delay_patch:
                         client = http.client.HTTPConnection(
                             "127.0.0.1", harness.proxy_port, timeout=10
@@ -1535,7 +1546,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
 
         try:
             _MainUpstream.source = _json_completed(CLEAN)
-            expected = _MainUpstream.source
+            expected = _expected_completed_json(_MainUpstream.source, CLEAN)
             with guard_patch, mock.patch.object(
                 writer_cls, "flush", failing_flush
             ):
@@ -1624,7 +1635,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
 
                 try:
                     _MainUpstream.source = _json_completed(CLEAN)
-                    expected = _MainUpstream.source
+                    expected = _expected_completed_json(_MainUpstream.source, CLEAN)
                     with guard_patch, mock.patch.object(
                         writer_cls, "flush", delayed_flush
                     ):
@@ -1785,7 +1796,7 @@ class DeliveryPhaseErrorTests(unittest.TestCase):
             # intended client wire (its partial prefix).
             answer = (self._RESPONSE_CANARY + " ") * 50
             _MainUpstream.source = _json_completed(answer)
-            expected = _MainUpstream.source
+            expected = _expected_completed_json(_MainUpstream.source, answer)
             self.assertGreater(len(expected), prefix_len)
             with (
                 guard_patch,
@@ -2057,6 +2068,20 @@ class DeliveryFailureBoundaryTests(unittest.TestCase):
         finally:
             harness.close()
         self.assertEqual(_delivery_guard_threads(), [])
+
+
+def _sse_frames(raw: bytes) -> list[dict[str, object]]:
+    """Parsed ``data:`` frames of one rendered SSE body (order 044-a
+    reconciliation helper: the transform re-renders a modified terminal
+    frame canonically, so impacted whole-wire cases compare parsed
+    frames plus the exact automatic metadata)."""
+    return [
+        json.loads(line[len(b"data: "):])
+        for line in raw.split(b"\n")
+        if line.startswith(b"data: ")
+    ]
+
+
 class DeliveryChainTests(unittest.TestCase):
     """Order 021-a requirement 8 (with the frozen chain semantics
     preserved): real JSON and delayed-SSE integration through the
@@ -2240,7 +2265,9 @@ class DeliveryChainTests(unittest.TestCase):
 
     def test_chain_no_suspicion_zero_review_exact_bytes(self) -> None:
         # Delayed-SSE main with no suspicion: the exact unchanged
-        # main bytes are forwarded with zero review calls.
+        # frames are forwarded with zero review calls; the terminal
+        # response object carries the automatic zero-edit metadata
+        # (order 044-a).
         harness = _DeliveryHarness(
             delivery_timeout=30.0,
             client_timeout=30.0,
@@ -2254,7 +2281,19 @@ class DeliveryChainTests(unittest.TestCase):
                 harness.proxy_server, stream=True
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, _DelayedSseMain.source)
+            got, want = _sse_frames(payload), _sse_frames(
+                _DelayedSseMain.source
+            )
+            self.assertEqual(got[:-1], want[:-1])
+            terminal = got[-1]
+            self.assertEqual(terminal["type"], "response.completed")
+            response = terminal["response"]
+            self.assertEqual(
+                response["llm_language_repair"],
+                rd.build_complete(CLEAN, [], CLEAN, 0, 0),
+            )
+            del response["llm_language_repair"]
+            self.assertEqual(response, want[-1]["response"])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine.repair_calls, [CLEAN])
         finally:
@@ -2262,8 +2301,10 @@ class DeliveryChainTests(unittest.TestCase):
 
     def test_chain_completed_original_fallback_on_reviewer_failure(self) -> None:
         # A reviewer transport failure (500) still delivers only an
-        # already completed original: exact main body, status 200,
-        # with same-proxy recovery once the reviewer is healthy.
+        # already completed original: unchanged answer text, status
+        # 200, the automatic metadata with the exact original and
+        # EMPTY edits (no accepted edit), and same-proxy recovery
+        # once the reviewer is healthy.
         harness = _DeliveryHarness(delivery_timeout=30.0, client_timeout=30.0)
         try:
             source = _json_completed(USEFUL_018)
@@ -2273,7 +2314,16 @@ class DeliveryChainTests(unittest.TestCase):
             _FakeUpstream.payload = b'{"error":"synthetic reviewer failure"}'
             status, payload = _harness_post(harness.proxy_server)
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, source)
+            envelope = json.loads(payload.decode("utf-8"))
+            self.assertEqual(
+                envelope["output"][0]["content"][0]["text"], USEFUL_018
+            )
+            self.assertEqual(
+                envelope["llm_language_repair"],
+                rd.build_complete(USEFUL_018, [], USEFUL_018, 0, 0),
+            )
+            del envelope["llm_language_repair"]
+            self.assertEqual(envelope, json.loads(source.decode("utf-8")))
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             # Recovery on the SAME proxy once the reviewer is healthy.
             _FakeUpstream.status = 200
@@ -2564,7 +2614,7 @@ class DeliveryIsolationTests(unittest.TestCase):
                 a_result.data.startswith(b"HTTP/1.0 200 OK"),
                 a_result.data[:80],
             )
-            full_a_len = len(_json_completed(answer_a))
+            full_a_len = len(_expected_completed_json(_json_completed(answer_a), answer_a))
             self.assertLess(len(a_result.data), full_a_len)
             self.assertGreater(len(a_result.data), 1000)
             self.assertTrue(
@@ -2579,12 +2629,11 @@ class DeliveryIsolationTests(unittest.TestCase):
             # declared length of the small CLEAN answer.
             self.assertTrue(_bhead.startswith(b"HTTP/1.0 200 OK"), _bhead[:80])
             self.assertIn(b"Content-Type: application/json", _bhead)
+            _b_complete = _expected_completed_json(_json_completed(CLEAN), CLEAN)
             self.assertTrue(
-                _bhead.endswith(
-                    f"Content-Length: {len(_json_completed(CLEAN))}".encode()
-                )
+                _bhead.endswith(f"Content-Length: {len(_b_complete)}".encode())
             )
-            self.assertEqual(bpayload, _json_completed(CLEAN))
+            self.assertEqual(bpayload, _b_complete)
             self.assertEqual(len(_MainUpstream.recorded), 2)
             self.assertEqual(harness.engine.repair_calls, [answer_a, CLEAN])
             self.assertEqual(_FakeUpstream.recorded, [])

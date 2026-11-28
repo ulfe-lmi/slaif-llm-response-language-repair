@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import pandoc_protection  # noqa: E402
+import repair_details as rd  # noqa: E402
 from batch_review import BatchProposal, BatchResult, BatchTarget  # noqa: E402
 from detector import Candidate  # noqa: E402
 from pandoc_protection import (  # noqa: E402
@@ -1964,7 +1965,29 @@ class ProxyHttpTests(unittest.TestCase):
         client.close()
         self.assertEqual(response.status, 200)
         self.assertIn(b"To je tako zapisano.", result)
-        self.assertNotIn(b"presenetliv", result)
+        # Automatic metadata (order 044-a): the original text appears
+        # on the wire exactly once - in the terminal response object's
+        # llm_language_repair.original_text - and never in any delta/
+        # part/item frame.
+        original = b"To je presenetliv zapisano."
+        self.assertEqual(result.count(original), 1)
+        marker = b'"type":"response.completed"'
+        self.assertEqual(result.count(marker), 1)
+        prefix = result[: result.rindex(marker)]
+        self.assertNotIn(original, prefix)
+        data_idx = result.rindex(b"data: ", 0, result.rindex(marker))
+        frame = result[data_idx + 6: result.index(b"\n\n", data_idx)]
+        response_obj = json.loads(frame)["response"]
+        self.assertEqual(
+            response_obj["llm_language_repair"],
+            rd.build_complete(
+                "To je presenetliv zapisano.",
+                [(6, 17, "tako")],
+                "To je tako zapisano.",
+                0,
+                0,
+            ),
+        )
         self.assertGreaterEqual(reviewer.calls, 1)
 
     def _start_json_upstream(self, text: str) -> tuple[str, bytes]:
@@ -2063,7 +2086,19 @@ class ProxyHttpTests(unittest.TestCase):
         reviewer = _ReviewerThatFailsIfCalled()
         engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
         result = self._json_round_trip(upstream_url, engine)
-        self.assertEqual(result, source)  # exact no-edit envelope bytes
+        # Zero eligible targets: zero review calls, the answer text
+        # is unchanged, and the automatic metadata is complete with
+        # the exact original and EMPTY edits (order 044-a); every
+        # other parsed envelope field is preserved exactly.
+        envelope = json.loads(result.decode("utf-8"))
+        self.assertEqual(envelope["output"][0]["content"][0]["text"], text)
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(text, [], text, 0, 0),
+        )
+        base = json.loads(source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assertEqual(reviewer.calls, 0)
 
     def test_http_json_repeated_protected_outside_only(self) -> None:

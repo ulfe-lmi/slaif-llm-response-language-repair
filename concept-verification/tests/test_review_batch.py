@@ -16,6 +16,8 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
+import repair_details as rd  # noqa: E402
 import shutil
 import sqlite3
 import sys
@@ -2178,7 +2180,16 @@ class SseHttpTests(unittest.TestCase):
         source = _sse_delta("m", TEXT) + _sse_completed()
         result = self._round_trip(source, reviewer)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
-        self.assertNotIn(b"presenetliv", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean, and the terminal carries the exact final edit ledger.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 0, 0),
+            self, repaired=True)
         self.assertEqual(reviewer.calls, 1)
 
     def test_http_multi_answer_zero_review_unchanged(self) -> None:
@@ -2239,16 +2250,38 @@ class SseHttpTests(unittest.TestCase):
         result = self._round_trip(source, reviewer)
         self.assertEqual(reviewer.calls, 1)
         self.assertIn(b"tako", result)
-        self.assertEqual(result.count(b"presenetliv"), 1)
+        # Order 044-a: the raw typo now survives in exactly two places:
+        # the untouched user metadata echo and the terminal metadata
+        # original_text; every delivered answer copy is clean.
+        self.assertEqual(result.count(b"presenetliv"), 2)
         self.assertIn(
             b'"metadata":{"echo":{"type":"output_text","text":"To je presenetliv zapisano."}}',
             result,
         )
+        # Exact raw passthrough of the edited delta frame; the terminal
+        # keeps the source completed envelope with ONLY the terminal
+        # answer part repaired to "tako" while metadata.echo stays
+        # original, plus exactly the automatic metadata.
+        delta_frame = _sse_delta("m", answer)
+        want_event = _terminal_split(source)[1]
+        want_event["response"]["output"][0]["content"][0]["text"] = (
+            "To je tako zapisano.")
+        expected = (_sse_delta("m", "To je tako zapisano.")
+                    + b"data: "
+                    + json.dumps(want_event, ensure_ascii=False,
+                                 separators=(",", ":")).encode("utf-8")
+                    + b"\n\n")
+        _assert_terminal_metadata(
+            result, expected,
+            rd.build_complete(answer, _text_edit_triples(answer),
+                              "To je tako zapisano.", 0, 0),
+            self, repaired=True)
 
     def test_http_no_accepted_edit_preserves_raw_bytes(self) -> None:
-        # Keep proposals are no-ops: one review call happens, but the
-        # completed answer stays unchanged and the raw SSE bytes are
-        # returned exactly through the real proxy (requirement 7).
+        # Keep proposals are no-ops: one review call happens, the
+        # completed answer stays unchanged, and every non-terminal frame
+        # is identical; the only wire difference is the automatic
+        # zero-edit metadata on the terminal response (order 044-a).
         def keep_only(
             sentence: str, targets: tuple[BatchTarget, ...]
         ) -> dict[str, BatchProposal]:
@@ -2257,8 +2290,8 @@ class SseHttpTests(unittest.TestCase):
         reviewer = _ScriptedBatchReviewer(keep_only)
         source = _sse_delta("m", TEXT) + _sse_completed()
         result = self._round_trip(source, reviewer)
-        self.assertEqual(result, source)
         self.assertEqual(reviewer.calls, 1)
+        _assert_zero_edit_terminal(result, source, TEXT, self)
 
     def test_http_terminal_copies_follow_repaired_answer(self) -> None:
         # The canonical one-answer stream through the real proxy: every
@@ -2268,10 +2301,22 @@ class SseHttpTests(unittest.TestCase):
         source = SseGuardTests._canonical_stream(TEXT)
         result = self._round_trip(source, reviewer)
         self.assertEqual(reviewer.calls, 1)
-        self.assertNotIn(b"presenetliv", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
         # Four terminal copies (delta, content_part done, output_item done,
         # completed part), each carrying the full repaired answer twice.
         self.assertEqual(result.count(b"To je tako zapisano, to je tako zapisano."), 4)
+        # Byte-exact raw passthrough of the three nonterminal edited
+        # copies and the exact final edit ledger on the terminal
+        # response (order 044-a raw-framing review).
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 0, 0),
+            self, repaired=True)
 
 
     def test_http_contradictory_terminal_copies_raw_bytes_unchanged(self) -> None:
@@ -2297,8 +2342,10 @@ class SseHttpTests(unittest.TestCase):
 
     def test_http_no_edit_canonical_copies_raw_bytes(self) -> None:
         # Keep proposals are no-ops: the unmutated TEXT baseline with the
-        # canonical terminal copies is returned byte-identically through
-        # the real proxy after one review call.
+        # canonical terminal copies passes through the real proxy after
+        # one review call with every non-terminal frame identical and
+        # exactly the automatic zero-edit metadata added to the terminal
+        # response (order 044-a).
         def keep_only(
             sentence: str, targets: tuple[BatchTarget, ...]
         ) -> dict[str, BatchProposal]:
@@ -2307,8 +2354,192 @@ class SseHttpTests(unittest.TestCase):
         reviewer = _ScriptedBatchReviewer(keep_only)
         source = _tc_baseline(TEXT)
         result = self._round_trip(source, reviewer)
-        self.assertEqual(result, source)
         self.assertEqual(reviewer.calls, 1)
+        _assert_zero_edit_terminal(result, source, TEXT, self)
+
+
+def _terminal_split(raw: bytes) -> tuple[bytes, dict, bytes]:
+    """Split a rendered SSE body at the terminal (response.completed)
+    data line: (raw_prefix, terminal_event, tail).
+
+    ``raw_prefix`` covers every nonterminal frame and its delimiter
+    verbatim (the runtime passes nonterminal frames through raw);
+    ``tail`` covers the COMPLETE terminal data-line terminator
+    (including the optional CR of a CRLF terminator) and the stream's
+    trailing delimiter.  This is the raw byte/ordinal proof (exact JSON
+    formatting, frame order, line/framing bytes) that parsed frame
+    comparison alone cannot provide (order 044-a raw-framing review)."""
+    marker = raw.rfind(b'"type":"response.completed"')
+    if marker < 0:
+        raise AssertionError(
+            "body has no response.completed terminal frame")
+    line_start = raw.rfind(b"\n", 0, marker) + 1
+    line_end = raw.find(b"\n", marker)
+    data_line = raw[line_start:line_end]
+    # The optional CR of a CRLF line terminator is NOT part of the JSON
+    # payload: keep it out of the parsed value and into the compared raw
+    # tail, so CRLF-vs-LF loss at the terminal line is visible.
+    if data_line.endswith(b"\r"):
+        terminator_start = line_end - 1
+        payload_line = data_line[:-1]
+    else:
+        terminator_start = line_end
+        payload_line = data_line
+    if not data_line.startswith(b"data: "):
+        raise AssertionError(
+            f"terminal data line is not standard SSE: {data_line[:40]!r}")
+    terminal = json.loads(payload_line[len(b"data: "):])
+    if not isinstance(terminal, dict) \
+            or terminal.get("type") != "response.completed":
+        raise AssertionError(
+            f"terminal frame is not response.completed: {data_line[:80]!r}")
+    return raw[:line_start], terminal, raw[terminator_start:]
+
+
+_SSE_BLOCK_DELIMITERS = re.compile(rb"\r\n\r\n|\n\n")
+# The explicitly documented ANSWER bookkeeping frame types the transform
+# re-renders canonically when a repair is applied (order 044-a
+# raw-framing review).  Only these frames may get a canonical expected
+# JSON representation; protected reasoning/added/unknown frames,
+# labels, delimiters and order stay raw-exact.
+_CANONICAL_ANSWER_FRAME_TYPES = (
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.content_part.done",
+    "response.output_item.done",
+)
+
+
+def _canonical_answer_frames(raw: bytes, include_delta: bool) -> bytes:
+    """Expected-side representation of a stream whose ANSWER
+    bookkeeping frames were re-rendered by the actual transform.  The
+    terminal-copy answer frames (output_text.done, output_text part
+    done, message item done) are re-rendered by the transform on EVERY
+    repaired/zero-edit eligible stream; the answer delta frame is
+    re-rendered only when an edit is applied (``include_delta``).
+    Exactly those frames that carry an actual answer shape are
+    re-serialized canonically (compact JSON), because the fixture
+    builders may emit default json.dumps whitespace in those frames
+    while the runtime re-renders them canonically; every other frame
+    byte (protected reasoning items/parts, added placeholders, unknown
+    shapes, delimiters, order, and non-re-rendered deltas) is
+    preserved verbatim."""
+    out: list[bytes] = []
+    cursor = 0
+    for match in _SSE_BLOCK_DELIMITERS.finditer(raw):
+        block = raw[cursor:match.start()]
+        if block.startswith(b"data: "):
+            try:
+                value = json.loads(block[len(b"data: "):])
+            except ValueError:
+                value = None
+            if _is_answer_bookkeeping_frame(value, include_delta):
+                block = b"data: " + json.dumps(
+                    value, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+        out.append(block + match.group(0))
+        cursor = match.end()
+    if cursor < len(raw):
+        out.append(raw[cursor:])
+    return b"".join(out)
+
+
+def _is_answer_bookkeeping_frame(value: object, include_delta: bool) -> bool:
+    """True only for the documented ANSWER bookkeeping frames the
+    transform re-renders: the answer-text done/delta event types
+    (delta only when ``include_delta``), plus item/part done frames
+    carrying an actual ANSWER shape (message item / output_text
+    part).  A response.output_item.done with a REASONING item, or a
+    response.content_part.done with a REASONING part, is protected
+    bookkeeping and is never canonicalized (order 044-a raw-framing
+    review)."""
+    if not isinstance(value, dict):
+        return False
+    et = value.get("type")
+    if et not in _CANONICAL_ANSWER_FRAME_TYPES:
+        return False
+    if et == "response.output_text.delta" and not include_delta:
+        return False
+    if et == "response.output_item.done":
+        item = value.get("item")
+        return isinstance(item, dict) and item.get("type") == "message"
+    if et == "response.content_part.done":
+        part = value.get("part")
+        return isinstance(part, dict) and part.get("type") == "output_text"
+    return True
+
+
+def _assert_terminal_metadata(
+    result: bytes, want_raw: bytes, expected_field: dict,
+    case: unittest.TestCase, repaired: bool = False,
+    zero_edit: bool = False
+) -> None:
+    """Order 044-a terminal proof: every nonterminal frame is byte-exact
+    raw passthrough (raw prefix, including the terminal data-line
+    terminator with its optional CR and the stream's trailing
+    delimiter), the terminal response carries exactly the expected
+    automatic metadata, and every other terminal field matches the
+    known expected stream.  ``repaired=True``: the expected side's
+    documented answer frames (delta plus terminal copies) are compared
+    in canonical JSON (the transform re-rendered them after a repair);
+    ``zero_edit=True``: only the always re-rendered terminal-copy
+    answer frames are canonical on the expected side (deltas stay
+    raw-exact); all other expected frame bytes stay raw-exact."""
+    if repaired:
+        want_raw = _canonical_answer_frames(want_raw, include_delta=True)
+    elif zero_edit:
+        want_raw = _canonical_answer_frames(want_raw, include_delta=False)
+    got_prefix, got_terminal, got_tail = _terminal_split(result)
+    want_prefix, want_terminal, want_tail = _terminal_split(want_raw)
+    case.assertEqual(
+        got_prefix, want_prefix,
+        "nonterminal frames are not byte-exact passthrough")
+    case.assertEqual(
+        got_tail, want_tail,
+        "terminal data-line terminator (incl. optional CR) or trailing "
+        "delimiter changed")
+    case.assertEqual(
+        got_terminal["response"].get("llm_language_repair"),
+        expected_field,
+        "terminal automatic metadata is not the exact expected object")
+    got_response = dict(got_terminal["response"])
+    got_response.pop("llm_language_repair", None)
+    got_clean = dict(got_terminal)
+    got_clean["response"] = got_response
+    want_clean = dict(want_terminal)
+    want_clean["response"] = dict(want_terminal["response"])
+    case.assertEqual(
+        got_clean, want_clean,
+        "terminal frame fields other than the automatic metadata "
+        "changed")
+
+
+def _text_edit_triples(text: str, replacement: str = "tako"
+                       ) -> list[tuple[int, int, str]]:
+    """Exact original code-point (start, end, replacement) triples for
+    every "presenetliv" occurrence in ``text`` - the final edit ledger
+    shape for rd.build_complete (order 044-a)."""
+    word = "presenetliv"
+    triples: list[tuple[int, int, str]] = []
+    start = text.find(word)
+    while start != -1:
+        triples.append((start, start + len(word), replacement))
+        start = text.find(word, start + 1)
+    return triples
+
+
+def _assert_zero_edit_terminal(
+    result: bytes, source: bytes, text: str, case: unittest.TestCase
+) -> None:
+    """Order 044-a: every nonterminal frame is byte-exact raw
+    passthrough (raw prefix/tail, line terminator and trailing
+    delimiter included); the terminal response object equals the source
+    terminal response plus exactly the automatic zero-edit metadata
+    (exact original, EMPTY edits)."""
+    _assert_terminal_metadata(
+        result, source, rd.build_complete(text, [], text, 0, 0), case,
+        zero_edit=True
+    )
 
 
 class CompositionChainTests(unittest.TestCase):
@@ -2391,7 +2622,16 @@ class CompositionChainTests(unittest.TestCase):
         ).encode()
         result = self._chain(source, payload)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
-        self.assertNotIn(b"presenetliv", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean, and the terminal carries the exact final edit ledger.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 0, 0),
+            self, repaired=True)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         record = _FakeUpstream.recorded[0]
         self.assertEqual(record["path"], "/v1/responses")
@@ -2409,7 +2649,10 @@ class CompositionChainTests(unittest.TestCase):
             ensure_ascii=False,
         ).encode()
         result = self._chain(source, payload)
-        self.assertEqual(result, source)
+        # Order 044-a: the invalid batch returns the original answer;
+        # the terminal response object carries the automatic metadata
+        # with the exact original and EMPTY edits.
+        _assert_zero_edit_terminal(result, source, TEXT, self)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
 
@@ -2440,10 +2683,22 @@ class CompositionChainTests(unittest.TestCase):
         source = _tc_baseline(TEXT)
         result = self._chain(source, self._valid_payload())
         self.assertEqual(len(_FakeUpstream.recorded), 1)
-        self.assertNotIn(b"presenetliv", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
         self.assertEqual(
             result.count(b"To je tako zapisano, to je tako zapisano."), 4
         )
+        # Byte-exact raw passthrough of the three nonterminal edited
+        # copies and the exact final edit ledger on the terminal
+        # response (order 044-a raw-framing review).
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 0, 0),
+            self, repaired=True)
 
     def test_chain_contradictory_terminal_copies_zero_review_unchanged(self) -> None:
         # Baseline TEXT copies, mutating only the terminal item (two
@@ -2506,8 +2761,18 @@ class CompositionChainTests(unittest.TestCase):
         )
         result = self._chain(source, self._valid_payload())
         self.assertEqual(len(_FakeUpstream.recorded), 1)
-        self.assertNotIn(b"presenetliv", result)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean, and the message sits at the declared nonzero
+        # output_index.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 1, 0),
+            self, repaired=True)
         self.assertIn(
             b'"type":"reasoning","id":"rs1","status":"completed",'
             b'"summary":[{"type":"summary_text","text":"misel"}]',
@@ -2573,8 +2838,18 @@ class CompositionChainTests(unittest.TestCase):
         )
         result = self._chain(source, self._valid_payload())
         self.assertEqual(len(_FakeUpstream.recorded), 1)
-        self.assertNotIn(b"presenetliv", result)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
+        # Order 044-a: the raw typo survives only as the metadata's
+        # original_text occurrences; every delivered answer copy is
+        # clean, and the message sits at the declared nonzero
+        # output_index.
+        self.assertEqual(result.count(b"presenetliv"),
+                         TEXT.count("presenetliv"))
+        _assert_terminal_metadata(
+            result, source.replace(b"presenetliv", b"tako"),
+            rd.build_complete(TEXT, _text_edit_triples(TEXT),
+                              TEXT.replace("presenetliv", "tako"), 1, 0),
+            self, repaired=True)
         self.assertIn(part_added[6:], result)
         self.assertIn(item_added[6:], result)
         self.assertIn(
@@ -2683,14 +2958,15 @@ class CompositionChainTests(unittest.TestCase):
         # The unmutated TEXT baseline (canonical terminal copies) with an
         # invalid second proposal: one review request is made, the batch
         # is rejected as a whole, and the raw original SSE bytes are
-        # returned unchanged.
+        # returned unchanged (order 044-a: the terminal response object
+        # carries the automatic zero-edit metadata).
         source = _tc_baseline(TEXT)
         payload = json.dumps(
             _envelope(_valid_inner([_prop("t0"), _prop("t0"), _prop("t1")])),
             ensure_ascii=False,
         ).encode()
         result = self._chain(source, payload)
-        self.assertEqual(result, source)
+        _assert_zero_edit_terminal(result, source, TEXT, self)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
 

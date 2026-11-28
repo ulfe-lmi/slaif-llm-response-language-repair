@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from batch_review import BatchProposal, BatchTarget  # noqa: E402
 from detector import Candidate  # noqa: E402
 from detector import detect as _raw_detect  # noqa: E402
@@ -1384,6 +1385,21 @@ class _BHarness:
         self.temp.cleanup()
 
 
+def _assert_zero_edit_envelope(
+    case: unittest.TestCase, body: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(body)
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source))
+
+
 class HttpRoundTripTests(unittest.TestCase):
     """R8: real proxy HTTP -> real engine -> real ResponsesReviewer ->
     real read-only corpus and qualified Pandoc; only the main/review
@@ -1472,9 +1488,30 @@ class HttpRoundTripTests(unittest.TestCase):
         self.assertEqual(
             _prompt_targets(_FakeUpstream.recorded[0]), ["alpha beta"]
         )
-        # No provisional original leak; every answer copy consistent.
-        self.assertNotIn(PHRASE_TEXT.encode(), payload)
+        # Every answer copy carries the repaired phrase; the original
+        # phrase appears ONLY as the terminal extension's exact
+        # original_text (order 044-a), never as an answer copy or in
+        # any non-terminal frame.
         self.assertEqual(payload.count(b"to omega theta je"), 4)
+        frames = [
+            json.loads(line[6:])
+            for line in payload.split(b"\n")
+            if line.startswith(b"data: ")
+        ]
+        for frame in frames[:-1]:
+            self.assertNotIn(PHRASE_TEXT, json.dumps(frame))
+        terminal = frames[-1]
+        self.assertEqual(terminal["type"], "response.completed")
+        self.assertEqual(
+            terminal["response"]["llm_language_repair"],
+            rd.build_complete(
+                PHRASE_TEXT,
+                [(3, 13, "omega theta")],
+                "to omega theta je",
+                0,
+                0,
+            ),
+        )
         # Operator observation: real per-request review calls with the
         # known reviewer usage of the first owned response.
         self.assertEqual(
@@ -1491,7 +1528,9 @@ class HttpRoundTripTests(unittest.TestCase):
             ],
         )
         # Same-proxy following known-safe zero-review JSON response:
-        # the exact original bytes, no extra review, isolated usage.
+        # the completed envelope differs from the source only by the
+        # automatic zero-edit metadata, no extra review, isolated
+        # usage (order 044-a).
         harness.main_server.RequestHandlerClass = _MainUpstream
         _MainUpstream.content_type = "application/json"
         _MainUpstream.source = _json_completed(
@@ -1503,7 +1542,7 @@ class HttpRoundTripTests(unittest.TestCase):
             {"Authorization": f"Bearer {_MAIN_KEY}"},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        _assert_zero_edit_envelope(self, payload, HEALTHY_TEXT, _MainUpstream.source)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         body = json.loads(payload)
         self.assertEqual(

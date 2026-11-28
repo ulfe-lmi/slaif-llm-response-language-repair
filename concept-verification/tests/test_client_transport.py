@@ -47,6 +47,7 @@ sys.path.insert(0, str(ROOT))
 
 import client_transport  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from config import (  # noqa: E402
     API_MAX_REQUEST_BYTES,
     CLIENT_REQUEST_TIMEOUT_SECONDS,
@@ -701,7 +702,14 @@ class FramingProxyTests(unittest.TestCase):
             self.assertEqual(_MainUpstream.recorded[0]["path"], "/v1/responses")
             self.assertEqual(_MainUpstream.recorded[0]["body"], body)
             _status_line, _headers, payload = response.data.partition(b"\r\n\r\n")
-            self.assertEqual(payload, _json_completed(CLEAN))
+            # Order 044-a: the exact completed envelope now carries
+            # the automatic zero-edit metadata at the root (exact
+            # original, EMPTY edits, positions 0/0).
+            envelope = json.loads(_json_completed(CLEAN))
+            envelope["llm_language_repair"] = rd.build_complete(
+                CLEAN, [], CLEAN, 0, 0
+            )
+            self.assertEqual(payload, proxy._safe_json_dumps(envelope))
         finally:
             harness.close()
 
@@ -1664,6 +1672,14 @@ class ChainProxyTests(unittest.TestCase):
     before downstream, intake failures reach zero downstream with
     same-proxy recovery, and other connections stay isolated."""
 
+    @staticmethod
+    def _frames(raw: bytes) -> list[dict[str, object]]:
+        return [
+            json.loads(line[len(b"data: "):])
+            for line in raw.split(b"\n")
+            if line.startswith(b"data: ")
+        ]
+
     def test_chain_useful_two_targets_json_and_sse(self) -> None:
         for stream in (False, True):
             with self.subTest(stream=stream):
@@ -1738,7 +1754,22 @@ class ChainProxyTests(unittest.TestCase):
                 harness.proxy_server, stream=True
             )
             self.assertEqual(status, 200)
-            self.assertEqual(payload, source)
+            # Order 044-a: the zero-suspicion completed stream keeps
+            # its zero-review/zero-edit invariants; the terminal
+            # response object gains exactly the automatic zero-edit
+            # metadata (exact original, EMPTY edits) and every other
+            # frame stays unchanged.
+            got, want = self._frames(payload), self._frames(source)
+            self.assertEqual(got[:-1], want[:-1])
+            terminal = got[-1]
+            self.assertEqual(terminal["type"], "response.completed")
+            response = terminal["response"]
+            self.assertEqual(
+                response["llm_language_repair"],
+                rd.build_complete(CLEAN, [], CLEAN, 0, 0),
+            )
+            del response["llm_language_repair"]
+            self.assertEqual(response, want[-1]["response"])
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(harness.engine.repair_calls, [CLEAN])
         finally:

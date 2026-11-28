@@ -87,10 +87,11 @@ nine settings (review-call allowance, batch bounds, timeout, thinking effort)
 are documented in
 [INSTALL.md — Review policy configuration](INSTALL.md#review-policy-configuration).
 
-A client that also wants the original final answer text and the begin/end
-markers of the corrections that were actually applied (returned as the root
-`llm_language_repair` field) sends one extra header,
-`X-LLM-Language-Repair-Details: 1`; absent or `0` returns exactly the default
-response. See
-[INSTALL.md — Original answer and applied-edit details](INSTALL.md#original-answer-and-applied-edit-details-opt-in)
+Eligible completed answers also carry the original final answer text and the
+begin/end markers of the corrections that were actually applied, returned
+automatically as the root `llm_language_repair` field (with no correction,
+the exact original and an empty edit list). No request header or opt-in is
+needed; the legacy `X-LLM-Language-Repair-Details` header is ignored and
+stripped. See
+[INSTALL.md — Original answer and applied-edit details](INSTALL.md#original-answer-and-applied-edit-details)
 for the field schema, code-point coordinates and boundary behavior.

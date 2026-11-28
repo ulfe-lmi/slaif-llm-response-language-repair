@@ -55,6 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from qwen_client import ResponsesReviewer, _REVIEW_WORKER_PATH  # noqa: E402
 from tests.test_responses_contract import _json_completed  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
@@ -182,6 +183,21 @@ _CONFLICT_UNIGRAMS = {
 _CONFLICT_BIGRAMS = {
     "to one": 20, "wone two": 20, "to wone": 10, "wone wtwo": 10,
 }
+
+
+def _assert_zero_edit_envelope(
+    case: unittest.TestCase, body: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(body.decode("utf-8"))
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source.decode("utf-8")))
 
 
 def _build_conflict_corpus(root: Path) -> Path:
@@ -1017,13 +1033,14 @@ class ScaledReviewFirstCheckpointTests(_ScaledHarnessCase):
         self,
     ) -> None:
         """Requirement 1 (0 clean): no eligible suspicion means zero
-        review calls, never an empty/filler request, and the byte-
-        identical completed original is delivered."""
+        review calls, never an empty/filler request, and the completed
+        original is delivered - its only wire difference is the
+        automatic zero-edit metadata (order 044-a)."""
         harness = _Harness(_CLEAN, self.records, self.observed)
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
-        self.assertEqual(body, harness.source)
+        _assert_zero_edit_envelope(self, body, _CLEAN, harness.source)
         self.assertTrue(harness.main_event.wait(15.0))
         self.assertEqual(len(harness.reviewer.requests), 0)
         self.assertEqual(self.records, [{"review_calls": 0, "reviewer_usage": "unknown"}])
@@ -1155,9 +1172,20 @@ class BatchFailureMatrixTests(_ScaledHarnessCase):
             harness.reviewer.hold_from_call = 2
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
+        # Order 044-a: the completed original answer still carries
+        # exactly the automatic zero-edit metadata (exact original,
+        # EMPTY edits, positions 0/0); no edit is ever applied on a
+        # failed second batch.
+        envelope = json.loads(body.decode("utf-8"))
         self.assertEqual(
-            body,
-            harness.source,
+            envelope["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+            "batch failure must deliver the completed original text",
+        )
+        del envelope["llm_language_repair"]
+        self.assertEqual(
+            envelope,
+            json.loads(harness.source.decode("utf-8")),
             "batch failure must deliver the completed original text",
         )
         self.assertTrue(harness.reviewer.wait_calls(2))
@@ -1295,7 +1323,7 @@ class UsageAggregationTests(_ScaledHarnessCase):
         harness.set_answer(_CLEAN)
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
-        self.assertEqual(body, harness.source)
+        _assert_zero_edit_envelope(self, body, _CLEAN, harness.source)
         self.assertEqual(len(harness.reviewer.requests), 0)
         self.assertEqual(
             self.records,
@@ -1967,7 +1995,7 @@ class CancellationMatrixTests(_ScaledHarnessCase):
                     harness.set_answer(_CLEAN)
                     status, _headers, body = harness.exchange()
                     self.assertEqual(status, 200)
-                    self.assertEqual(body, harness.source)
+                    _assert_zero_edit_envelope(self, body, _CLEAN, harness.source)
                     self.assertEqual(len(harness.reviewer.requests), 0)
                     self.assertEqual(
                         self.records,
@@ -2261,8 +2289,10 @@ class CrossBatchInteractionTests(_ScaledHarnessCase):
         finally:
             composed_validation.validate_composed = real_validate
         # The whole conflicting group is reverted: the completed
-        # original, byte-identical, with no unapproved slice.
-        self.assertEqual(body, harness.source)
+        # original is delivered with no unapproved slice; its only
+        # wire difference is the automatic zero-edit metadata
+        # (order 044-a).
+        _assert_zero_edit_envelope(self, body, _CONFLICT_TEXT, harness.source)
         # The real combined validator ran exactly once for this
         # request, on the exact unmodified original, and TWO
         # individually accepted edits entered it.
@@ -2473,9 +2503,18 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
             harness.reviewer.oversize_min_bytes = 16384
             status, _headers, body = harness.exchange()
             self.assertEqual(status, 200)
+            # Order 044-a: the completed original answer still
+            # carries exactly the automatic zero-edit metadata.
+            root = json.loads(body.decode("utf-8"))
             self.assertEqual(
-                body,
-                harness.source,
+                root["llm_language_repair"],
+                rd.build_complete(answer, [], answer, 0, 0),
+                "configured response-byte bound must fail the batch, not accept it",
+            )
+            del root["llm_language_repair"]
+            self.assertEqual(
+                root,
+                json.loads(harness.source.decode("utf-8")),
                 "configured response-byte bound must fail the batch, not accept it",
             )
             self.assertTrue(harness.reviewer.wait_calls(2))
@@ -2635,9 +2674,19 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         harness.reviewer.exact_payloads = [None, mutated]
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
+        # Order 044-a: the completed original answer still carries
+        # exactly the automatic zero-edit metadata.
+        root = json.loads(body.decode("utf-8"))
         self.assertEqual(
-            body,
-            harness.source,
+            root["llm_language_repair"],
+            rd.build_complete(answer, [], answer, 0, 0),
+            "inner proposal JSON one code point past 8192 must still fail "
+            "the batch even with a large transport bound",
+        )
+        del root["llm_language_repair"]
+        self.assertEqual(
+            root,
+            json.loads(harness.source.decode("utf-8")),
             "inner proposal JSON one code point past 8192 must still fail "
             "the batch even with a large transport bound",
         )
@@ -2726,7 +2775,7 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         status, _headers, body = harness.exchange()
         elapsed = time.monotonic() - started
         self.assertEqual(status, 200)
-        self.assertEqual(body, harness.source)
+        _assert_zero_edit_envelope(self, body, _SHORT, harness.source)
         self.assertTrue(harness.reviewer.wait_calls(1))
         self.assertEqual(len(harness.reviewer.requests), 1)
         self.assertEqual(
@@ -3021,7 +3070,7 @@ class MainEntrypointConfigTests(_ScaledHarnessCase):
                 with contextlib.suppress(OSError):
                     client.close()
             self.assertEqual(status, 200)
-            self.assertEqual(body, source)
+            _assert_zero_edit_envelope(self, body, _SHORT, source)
             self.assertEqual(len(self.review_fake.requests), 1)
             # 2.0 s env value, not the 6.0 s file value nor the old
             # fixed 15 s: a generous margin keeps the proof

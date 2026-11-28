@@ -54,6 +54,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 import upstream_setup  # noqa: E402
 from batch_review import BatchTarget  # noqa: E402
 from config import (  # noqa: E402
@@ -90,6 +91,21 @@ from tests.test_runtime_corpus import _build_db  # noqa: E402
 
 def _guard_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name == "concept-setup-guard"]
+
+
+def _assert_zero_edit_envelope(
+    case: unittest.TestCase, body: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(body)
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source))
 
 
 class ValidateSetupBudgetTests(unittest.TestCase):
@@ -2925,6 +2941,7 @@ import threading
 import time
 sys.path.insert(0, "@ROOT@")
 import proxy
+import repair_details as _rd
 import upstream_setup as us
 from http.server import HTTPServer
 from pathlib import Path
@@ -3005,6 +3022,12 @@ try:
     db = Path(temp.name) / "recovery-child.sqlite"
     _build_db(db, unigram=_BUILD_UNIGRAM)
     answer = _json_completed(CLEAN)
+    # Order 044-a: the healthy zero-review completed answer carries
+    # exactly the automatic zero-edit metadata; the expected body is
+    # the source envelope plus that metadata, proxy-serialized.
+    _env = json.loads(answer)
+    _env["llm_language_repair"] = _rd.build_complete(CLEAN, [], CLEAN, 0, 0)
+    answer_complete = proxy._safe_json_dumps(_env)
 
     # Owned raw main: the FIRST connection is held unread for one
     # fixed finite time (longer than the 1 s setup budget), then
@@ -3179,7 +3202,7 @@ try:
         _contract_body(False, input_text=CLEAN),
         {},
     )
-    b_body_exact = b_status == 200 and b_payload == answer
+    b_body_exact = b_status == 200 and b_payload == answer_complete
     result = {
         "a_status": a_status,
         "a_body_exact": a_body_exact,
@@ -4229,16 +4252,56 @@ class IntegrationTests(unittest.TestCase):
                     _contract_body(stream, input_text=CLEAN)
                 )
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, _MainUpstream.source)
+            # Order 044-a: the zero-review completed answer now
+            # carries exactly the automatic zero-edit metadata
+            # (exact original, EMPTY edits, positions 0/0).  JSON:
+            # the whole envelope is proxy-serialized with the field
+            # appended at the root.  SSE: the proxy re-renders the
+            # terminal response frame (plus the proved-consistent
+            # terminal answer copies) compactly; early frames stay
+            # byte-identical.
+            if stream:
+                ext = rd.build_complete(CLEAN, [], CLEAN, 0, 0)
+                parts: list[str] = []
+                for block, delimiter in proxy._split_sse(_MainUpstream.source):
+                    value = proxy._event(block)
+                    re_render = False
+                    if value is not None:
+                        etype = value.get("type")
+                        if etype == "response.completed":
+                            response = value.get("response")
+                            if isinstance(response, dict):
+                                response["llm_language_repair"] = ext
+                            re_render = True
+                        elif etype in (
+                            "response.output_text.done",
+                            "response.content_part.done",
+                            "response.output_item.done",
+                        ):
+                            re_render = True
+                    if re_render:
+                        block = proxy._render_event(
+                            block, cast(dict[str, object], value)
+                        )
+                    parts.append(block + delimiter)
+                expected = "".join(parts).encode("utf-8")
+            else:
+                envelope = json.loads(_MainUpstream.source)
+                envelope["llm_language_repair"] = rd.build_complete(
+                    CLEAN, [], CLEAN, 0, 0
+                )
+                expected = proxy._safe_json_dumps(envelope)
+            self.assertEqual(payload, expected)
             self.assertEqual(len(_FakeUpstream.recorded), 0)
             self.assertEqual(calls, [CLEAN])
         finally:
             harness.close()
 
     def test_chain_no_suspicion_zero_review_exact_bytes(self) -> None:
-        # No suspicion in either mode: the exact unchanged main
-        # bytes are forwarded with zero reviewer calls (the engine
-        # is reached once and edits nothing).
+        # No suspicion in either mode: the exact main bytes plus the
+        # automatic zero-edit metadata are forwarded with zero
+        # reviewer calls (the engine is reached once and edits
+        # nothing).
         for stream in (False, True):
             with self.subTest(stream=stream):
                 self._run_no_suspicion_mode(stream)
@@ -4246,8 +4309,9 @@ class IntegrationTests(unittest.TestCase):
     def test_chain_completed_original_optional_review_failure(self) -> None:
         # A completed eligible original (two repairable
         # occurrences) with a GENUINE reviewer failure (real
-        # optional-repair path): exact byte-identical original,
-        # status 200, with the honest one-attempt usage.
+        # optional-repair path): the completed original is delivered
+        # (only the automatic zero-edit metadata differs, order
+        # 044-a), status 200, with the honest one-attempt usage.
         calls: list[str] = []
         usage: list[dict[str, object]] = []
         harness = _Harness(usage_observer=usage.append)
@@ -4268,7 +4332,7 @@ class IntegrationTests(unittest.TestCase):
             ):
                 status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, source)
+            _assert_zero_edit_envelope(self, payload, TEXT, source)
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertEqual(calls, [TEXT])
             self.assertEqual(
@@ -4400,10 +4464,10 @@ class IntegrationTests(unittest.TestCase):
             self.assertFalse(err.overflowed, "bounded stderr capture exceeded")
             captured = out.getvalue() + err.getvalue()
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, source)
+            _assert_zero_edit_envelope(self, payload, TEXT, source)
             # Genuinely failed optional review: one real attempt,
-            # honest unknown usage, byte-identical completed
-            # original.
+            # honest unknown usage, completed original (only the
+            # automatic zero-edit metadata differs).
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertEqual(
                 usage, [{"review_calls": 1, "reviewer_usage": "unknown"}]

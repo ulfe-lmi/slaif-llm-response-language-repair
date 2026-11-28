@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from composed_validation import (  # noqa: E402
     ComposedMappingError,
     ComposedRecord,
@@ -147,6 +148,21 @@ def _sse_completed_text(payload: bytes) -> str:
     if not isinstance(text, str):
         raise AssertionError("completed response has no output_text")
     return text
+
+
+def _assert_zero_edit_envelope(
+    case: unittest.TestCase, body: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(body)
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source))
 
 
 class _AcceptCaseBase(unittest.TestCase):
@@ -1300,7 +1316,8 @@ class HttpRoundTripTests(unittest.TestCase):
         _FakeUpstream.payload = _review_payload([_prop("t0", False, "one")])
         status, payload = harness.post(_contract_body(False, input_text=answer))
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        self.assertEqual(_answer_text(payload), answer)
+        _assert_zero_edit_envelope(self, payload, answer, _MainUpstream.source)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
     def test_sse_slow_reviewer_useful_edit_renders_completed_text(self) -> None:
@@ -1365,11 +1382,31 @@ class HttpRoundTripTests(unittest.TestCase):
         # had completed: zero review observations before the tail.
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         self.assertEqual(_DelayedSseMainUpstream.review_count_before_tail, 0)
-        # Useful final repair: every answer copy updated, no partial
-        # original left in the returned stream.
+        # Useful final repair: every delivered answer copy carries
+        # the repaired text; the exact original survives only inside
+        # the automatic complete metadata (order 044-a).
         self.assertEqual(_sse_completed_text(payload), "to one je")
         self.assertIn(b"to one je", payload)
-        self.assertNotIn(b"to wone je", payload)
+        events = [
+            json.loads(line[6:])
+            for line in payload.decode("utf-8").split("\n\n")
+            for line in line.splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(events[-1]["type"], "response.completed")
+        response = events[-1]["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete("to wone je", ((3, 7, "one"),), "to one je", 0, 0),
+        )
+        delivered = [
+            e for e in events if e.get("type") != "response.completed"
+        ]
+        self.assertNotIn(
+            "wone", json.dumps({"events": delivered}, ensure_ascii=False)
+        )
+        rest = {k: v for k, v in response.items() if k != "llm_language_repair"}
+        self.assertNotIn("wone", json.dumps(rest, ensure_ascii=False))
 
     def test_same_proxy_next_healthy_request_zero_review(self) -> None:
         db = self._db(
@@ -1384,12 +1421,15 @@ class HttpRoundTripTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(_answer_text(payload), "to one je")
         # The SAME proxy then serves a healthy answer: zero detector
-        # candidates, zero new review calls, raw envelope returned.
+        # candidates, zero new review calls, and the completed envelope
+        # differs from the source only by the automatic zero-edit
+        # metadata (order 044-a).
         healthy = "to je je"
         _MainUpstream.source = _json_completed(healthy)
         status, payload = harness.post(_contract_body(False, input_text=healthy))
         self.assertEqual(status, 200)
-        self.assertEqual(payload, _MainUpstream.source)
+        self.assertEqual(_answer_text(payload), healthy)
+        _assert_zero_edit_envelope(self, payload, healthy, _MainUpstream.source)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
 

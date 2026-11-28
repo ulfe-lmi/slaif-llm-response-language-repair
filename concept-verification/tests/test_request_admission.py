@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config  # noqa: E402
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 import request_admission as ra  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from tests.test_capture_transport import _BUILD_UNIGRAM, CLEAN  # noqa: E402
@@ -85,6 +86,15 @@ def _expect_packet(code: str) -> bytes:
         b"Connection: close\r\n"
         b"\r\n" + body
     )
+
+
+def _clean_completed() -> bytes:
+    """The exact completed CLEAN envelope the proxy now delivers
+    (order 044-a): the source envelope with exactly the automatic
+    zero-edit metadata at the root, proxy-serialized."""
+    envelope = json.loads(_json_completed(CLEAN))
+    envelope["llm_language_repair"] = rd.build_complete(CLEAN, [], CLEAN, 0, 0)
+    return proxy._safe_json_dumps(envelope)
 
 
 def _admission_threads() -> list[threading.Thread]:
@@ -794,7 +804,7 @@ class AdmissionExpiryTests(unittest.TestCase):
             self.assertTrue(result_a.closed)
             head_a, _sep, body_a = result_a.data.partition(b"\r\n\r\n")
             self.assertTrue(head_a.startswith(b"HTTP/1.0 200 OK"), head_a[:80])
-            self.assertEqual(body_a, _json_completed(CLEAN))
+            self.assertEqual(body_a, _clean_completed())
             self.assertEqual(len(_MainUpstream.recorded), 1)
             self.assertIn(
                 b"held-A-expiry-",
@@ -851,12 +861,12 @@ class AdmissionExpiryTests(unittest.TestCase):
                 _contract_body(False, input_text="fresh-C-nonreader-" + "x" * 40)
             )
             self.assertEqual(status_c, 200, body_c[:200])
-            self.assertEqual(body_c, _json_completed(CLEAN))
+            self.assertEqual(body_c, _clean_completed())
             result_a = _drain(a, timeout=10.0)
             self.assertTrue(result_a.closed)
             head_a, _sep, body_a = result_a.data.partition(b"\r\n\r\n")
             self.assertTrue(head_a.startswith(b"HTTP/1.0 200 OK"), head_a[:80])
-            self.assertEqual(body_a, _json_completed(CLEAN))
+            self.assertEqual(body_a, _clean_completed())
             self.assertEqual(len(_MainUpstream.recorded), 2)
             self.assertIn(
                 b"held-A-nonreader-",
@@ -1646,7 +1656,7 @@ class AdmissionLifecycleTests(unittest.TestCase):
             self.assertTrue(result_a.closed)
             head_a, _sep, body_a = result_a.data.partition(b"\r\n\r\n")
             self.assertTrue(head_a.startswith(b"HTTP/1.0 200 OK"), head_a[:80])
-            self.assertEqual(body_a, _json_completed(CLEAN))
+            self.assertEqual(body_a, _clean_completed())
             self.assertEqual(len(_MainUpstream.recorded), 1)
             self.assertIn(
                 b"held-A-shutdown-",
@@ -1891,7 +1901,7 @@ class AdmissionProxyTests(unittest.TestCase):
             self.assertTrue(result_a.closed)
             head_a, _sep, body_a = result_a.data.partition(b"\r\n\r\n")
             self.assertTrue(head_a.startswith(b"HTTP/1.0 200 OK"), head_a[:80])
-            self.assertEqual(body_a, _json_completed(CLEAN))
+            self.assertEqual(body_a, _clean_completed())
             self.assertEqual(len(_MainUpstream.recorded), 1)
             self.assertIn(
                 b"held-A-proxy-",
@@ -1903,7 +1913,7 @@ class AdmissionProxyTests(unittest.TestCase):
                 _contract_body(False, input_text="fresh-E-proxy-" + "x" * 40)
             )
             self.assertEqual(status_e, 200, body_e[:200])
-            self.assertEqual(body_e, _json_completed(CLEAN))
+            self.assertEqual(body_e, _clean_completed())
         finally:
             for sock in sockets:
                 with contextlib.suppress(Exception):
@@ -1958,7 +1968,7 @@ class AdmissionProxyTests(unittest.TestCase):
             self.assertTrue(result_a.closed)
             head_a, _sep, body_a = result_a.data.partition(b"\r\n\r\n")
             self.assertTrue(head_a.startswith(b"HTTP/1.0 200 OK"), head_a[:80])
-            self.assertEqual(body_a, _json_completed(CLEAN))
+            self.assertEqual(body_a, _clean_completed())
         finally:
             if a is not None:
                 with contextlib.suppress(Exception):
@@ -2013,7 +2023,7 @@ class AdmissionProxyTests(unittest.TestCase):
             finally:
                 client.close()
             self.assertEqual(status_2, 200)
-            self.assertEqual(payload_2, _json_completed(CLEAN))
+            self.assertEqual(payload_2, _clean_completed())
             self.assertEqual(content_type_2, "application/json")
             self.assertEqual(len(_FakeUpstream.recorded), 1)
             self.assertEqual(
@@ -2085,7 +2095,7 @@ class AdmissionContractTests(unittest.TestCase):
             _MainUpstream.source = _json_completed(CLEAN)
             status_2, payload_2 = harness.post(_contract_body(False))
             self.assertEqual(status_2, 200)
-            self.assertEqual(payload_2, _json_completed(CLEAN))
+            self.assertEqual(payload_2, _clean_completed())
         finally:
             _MainUpstream.status = 200
             _MainUpstream.source = _json_completed(CLEAN)
@@ -2178,10 +2188,30 @@ class AdmissionContractTests(unittest.TestCase):
                 content_type = response.getheader("Content-Type")
             finally:
                 client.close()
-            # No-suspicion SSE: the exact raw main bytes (including
-            # the split write timing) and content type are preserved.
+            # No-suspicion SSE: the unchanged answer and the parsed
+            # envelope (including the split write timing) are
+            # preserved except for the automatic zero-edit metadata
+            # the terminal response object now carries (order
+            # 044-a), so the whole-wire comparison is parsed.  The
+            # actual early-prefix byte proof lives in the dedicated
+            # streaming barrier tests.
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, source)
+            got = [json.loads(line[len(b"data: "):])
+                   for line in payload.split(b"\n")
+                   if line.startswith(b"data: ")]
+            want = [json.loads(line[len(b"data: "):])
+                    for line in source.split(b"\n")
+                    if line.startswith(b"data: ")]
+            self.assertEqual(got[:-1], want[:-1])
+            terminal = got[-1]
+            self.assertEqual(terminal["type"], "response.completed")
+            response = terminal["response"]
+            self.assertEqual(
+                response["llm_language_repair"],
+                rd.build_complete(CLEAN, [], CLEAN, 0, 0),
+            )
+            del response["llm_language_repair"]
+            self.assertEqual(response, want[-1]["response"])
             self.assertEqual(content_type, "text/event-stream")
             self.assertEqual(len(_FakeUpstream.recorded), 0)
         finally:
@@ -2247,7 +2277,7 @@ class AdmissionContractTests(unittest.TestCase):
             # Same instance recovers to a healthy 200 (patch gone).
             status, payload = harness.post(_contract_body(False))
             self.assertEqual(status, 200, payload[:200])
-            self.assertEqual(payload, _json_completed(CLEAN))
+            self.assertEqual(payload, _clean_completed())
         finally:
             if sock is not None:
                 with contextlib.suppress(Exception):

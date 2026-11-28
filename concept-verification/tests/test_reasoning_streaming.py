@@ -72,6 +72,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
     _FakeUpstream,
@@ -103,6 +104,22 @@ _REASONING_DEL2 = "preverim obliko zveze."
 # split-delta _REASONING_DEL1 ("razmislek-z-038: ").
 _CANARY = b"razmislek-z-038"
 
+
+def _answer_edit_triples(
+    answer: str = _ANSWER, replacement: str = "presenetljiv",
+) -> list[tuple[int, int, str]]:
+    """Exact original code-point (start, end, replacement) triples for
+    every "presenetliv" occurrence in ``answer`` - the authoritative
+    final edit ledger shape for rd.build_complete (order 044-a)."""
+    word = "presenetliv"
+    triples: list[tuple[int, int, str]] = []
+    start = answer.find(word)
+    while start != -1:
+        triples.append((start, start + len(word), replacement))
+        start = answer.find(word, start + 1)
+    return triples
+
+
 # Continuation canaries for mislabelled / malformed-frame negatives.
 _REASONING_2 = "razmislek-z-038 nadalje: preverim zvezo."
 _REASONING_3 = "razmislek-z-038 nadalje 2: preverim obliko."
@@ -110,6 +127,58 @@ _REASONING_3 = "razmislek-z-038 nadalje 2: preverim obliko."
 _LIFECYCLE_RESPONSE = {"id": "r_1", "object": "response",
                        "status": "in_progress", "output": []}
 _USAGE = {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}
+
+
+def _frames(raw: bytes) -> list[dict]:
+    """Parsed ``data:`` frames of one rendered SSE body (order 044-a
+    reconciliation: the transform re-renders the modified terminal
+    frame canonically, so impacted whole-wire cases compare parsed
+    frames plus the exact automatic metadata)."""
+    return [
+        json.loads(line[len(b"data: "):])
+        for line in raw.split(b"\n")
+        if line.startswith(b"data: ")
+    ]
+
+
+def _terminal_split(raw: bytes) -> tuple[bytes, dict, bytes]:
+    """Split a rendered SSE body at the terminal (response.completed)
+    data line: (raw_prefix, terminal_event, tail).
+
+    ``raw_prefix`` covers every nonterminal frame and its delimiter
+    verbatim (the runtime passes nonterminal frames through raw,
+    event labels and CRLF delimiters included); ``tail`` covers the
+    COMPLETE terminal data-line terminator (including the optional
+    CR of a CRLF terminator) and the stream's trailing delimiter.
+    This is the raw byte/ordinal proof (labels, CRLF, compact no-space
+    framing, exact JSON formatting, frame order) that _frames alone
+    cannot provide (order 044-a raw-framing review)."""
+    marker = raw.rfind(b'"type":"response.completed"')
+    if marker < 0:
+        raise AssertionError(
+            "body has no response.completed terminal frame")
+    line_start = raw.rfind(b"\n", 0, marker) + 1
+    line_end = raw.find(b"\n", marker)
+    data_line = raw[line_start:line_end]
+    # The optional CR of a CRLF line terminator is NOT part of the
+    # JSON payload: keep it out of the parsed value (json.loads would
+    # otherwise swallow it as whitespace) and into the compared raw
+    # tail, so CRLF-vs-LF loss at the terminal line is visible.
+    if data_line.endswith(b"\r"):
+        terminator_start = line_end - 1
+        payload_line = data_line[:-1]
+    else:
+        terminator_start = line_end
+        payload_line = data_line
+    if not data_line.startswith(b"data: "):
+        raise AssertionError(
+            f"terminal data line is not standard SSE: {data_line[:40]!r}")
+    terminal = json.loads(payload_line[len(b"data: "):])
+    if not isinstance(terminal, dict) \
+            or terminal.get("type") != "response.completed":
+        raise AssertionError(
+            f"terminal frame is not response.completed: {data_line[:80]!r}")
+    return raw[:line_start], terminal, raw[terminator_start:]
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +793,43 @@ class _ReasoningStreamingBase(unittest.TestCase):
     def tearDown(self) -> None:
         self.harness.close()
 
+    def _assert_terminal_with_metadata(
+            self, raw: bytes, want_raw: bytes,
+            expected_field: dict) -> None:
+        """Order 044-a terminal proof: every nonterminal frame is
+        byte-exact raw passthrough (event labels, CRLF delimiters,
+        compact no-space framing, JSON formatting, ordinal positions),
+        the terminal frame tail keeps its line terminator and trailing
+        delimiter, the terminal response carries exactly the expected
+        automatic metadata, and every other terminal field is
+        unchanged relative to the known fixture/expected stream."""
+        got_prefix, got_terminal, got_tail = _terminal_split(raw)
+        want_prefix, want_terminal, want_tail = _terminal_split(want_raw)
+        self.assertEqual(
+            got_prefix, want_prefix,
+            "nonterminal frames are not byte-exact passthrough")
+        self.assertEqual(
+            got_tail, want_tail,
+            "terminal data-line terminator (incl. optional CR) or "
+            "trailing delimiter changed")
+        self.assertEqual(
+            got_terminal["response"].get("llm_language_repair"),
+            expected_field,
+            "terminal automatic metadata is not the exact expected object")
+        got_response = dict(got_terminal["response"])
+        got_response.pop("llm_language_repair", None)
+        # Compare the ENTIRE terminal object (sequence_number and all
+        # other top-level fields, plus the response without the
+        # automatic metadata) against the known expected frame.
+        got_terminal_clean = dict(got_terminal)
+        got_terminal_clean["response"] = got_response
+        want_terminal_clean = dict(want_terminal)
+        want_terminal_clean["response"] = dict(want_terminal["response"])
+        self.assertEqual(
+            got_terminal_clean, want_terminal_clean,
+            "terminal frame fields other than the automatic metadata "
+            "changed")
+
 
 class EarlyReasoningBarrierTests(_ReasoningStreamingBase):
     """A1: initial reasoning received before main completion, answer
@@ -762,8 +868,13 @@ class EarlyReasoningBarrierTests(_ReasoningStreamingBase):
         self.assertNotIn(_CLEAN.encode(), snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Zero review: completed answer unchanged, raw bytes end-to-end.
-        self.assertEqual(cap.blob, source)
+        # Zero review: completed answer unchanged (order 044-a: the
+        # terminal response object carries the exact automatic
+        # zero-edit metadata; every nonterminal frame stays byte-exact
+        # raw passthrough, including the terminal line/delimiter
+        # framing).
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_accepted_edit_reasoning_before_release_answer_withheld(self) -> None:
@@ -802,8 +913,18 @@ class EarlyReasoningBarrierTests(_ReasoningStreamingBase):
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
         final = cap.blob
-        self.assertEqual(final, _expected_edited(payloads, _EDITED_ANSWER))
-        self.assertNotIn(b"presenetliv", final)
+        # Order 044-a: every nonterminal frame is byte-exact raw
+        # passthrough; only the terminal response object is re-rendered
+        # with the exact automatic metadata (the final accepted edit
+        # ledger) and unchanged framing.
+        self._assert_terminal_with_metadata(
+            final, _expected_edited(payloads, _EDITED_ANSWER),
+            rd.build_complete(
+                _ANSWER, _answer_edit_triples(), _EDITED_ANSWER, 1, 0))
+        # The raw typo survives only as the metadata's original_text
+        # occurrences; every delivered answer copy is clean.
+        self.assertEqual(final.count(b"presenetliv"),
+                         _ANSWER.count("presenetliv"))
         # Reasoning prefix exactly once: each reasoning frame carries the
         # canary exactly once across the five reasoning copies.
         self.assertEqual(final.count(_CANARY), 5)
@@ -876,8 +997,18 @@ class EarlyReasoningBarrierTests(_ReasoningStreamingBase):
         # After release: full capture completed first, then the exact
         # edited stream at every answer copy with reasoning untouched,
         # and exactly one review (the legitimate post-completion one).
-        self.assertEqual(cap.blob, _expected_edited(payloads, _EDITED_ANSWER))
-        self.assertNotIn(b"presenetliv", cap.blob)
+        # Order 044-a: every nonterminal frame is byte-exact raw
+        # passthrough; only the terminal response object is re-rendered
+        # with the exact automatic metadata (the final accepted edit
+        # ledger) and unchanged framing.
+        self._assert_terminal_with_metadata(
+            cap.blob, _expected_edited(payloads, _EDITED_ANSWER),
+            rd.build_complete(
+                _ANSWER, _answer_edit_triples(), _EDITED_ANSWER, 1, 0))
+        # The raw typo survives only as the metadata's original_text
+        # occurrences; every delivered answer copy is clean.
+        self.assertEqual(cap.blob.count(b"presenetliv"),
+                         _ANSWER.count("presenetliv"))
         self.assertEqual(cap.blob.count(_CANARY), 5)
         self.assertEqual(self.harness.review_calls(), 1)
 
@@ -913,7 +1044,14 @@ class EarlyReasoningBarrierTests(_ReasoningStreamingBase):
         self.assertNotIn(b"response.completed", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        # Order 044-a: every nonterminal frame and its CRLF delimiter
+        # is byte-exact raw passthrough (the raw prefix and terminal
+        # tail comparisons below prove the CRLF delimiters preserved,
+        # including the terminal line terminator); only the terminal
+        # response object is re-rendered with the automatic zero-edit
+        # metadata.
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
 
@@ -1038,8 +1176,14 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         self.assertNotIn(b"event: response.reasoning_text.delta", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Original frame (duplicate labels) preserved raw, once, in order.
-        self.assertEqual(cap.blob, source)
+        # Original frame (duplicate labels) preserved raw, once, in
+        # order: the byte-exact raw prefix proof below covers the
+        # duplicated event label lines; only the terminal response
+        # object is re-rendered with the automatic zero-edit metadata
+        # (order 044-a raw-framing review).
+        self.assertEqual(cap.blob.count(dup), 1)
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_mismatched_event_label_not_safe_prefix(self) -> None:
@@ -1078,13 +1222,22 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         self.assertNotIn(b"event: response.output_text.delta", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        # The mismatched event label is preserved raw, once, in order:
+        # the byte-exact raw prefix proof below covers the label line;
+        # only the terminal response object is re-rendered with the
+        # automatic zero-edit metadata (order 044-a raw-framing
+        # review).
+        self.assertEqual(cap.blob.count(mismatch), 1)
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_mislabelled_frames_preserved_order_and_bytes(self) -> None:
         # Content control (no barrier): both mislabel variants preserved
         # byte-identically and in original order through the actual
-        # transparent handler (zero review).
+        # transparent handler (zero review; order 044-a: the terminal
+        # response object carries the automatic zero-edit metadata, so
+        # the whole-wire comparison is parsed).
         del1, del2, del3 = (
             _REASONING_DEL1, "preverim zvezo nadalje.",
             "razmislek-z-038 tretji: preverim obliko.")
@@ -1103,7 +1256,6 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, source)
         self.assertEqual(body.count(b"event: response.reasoning_text.delta"), 2)
         self.assertEqual(body.count(b"event: response.output_text.delta"), 1)
         self.assertLess(body.index(_CANARY),
@@ -1112,6 +1264,12 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
                         body.index(b"event: response.output_text.delta"))
         self.assertLess(body.index(b"event: response.output_text.delta"),
                         body.index(b"response.output_text.delta"))
+        # Order 044-a raw-framing review: both mislabel variants are
+        # byte-exact raw passthrough at their original ordinal
+        # positions (raw prefix/tail proof); only the terminal response
+        # object is re-rendered with the automatic zero-edit metadata.
+        self._assert_terminal_with_metadata(
+            body, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_sse_optional_space_label_variants(self) -> None:
@@ -1161,8 +1319,21 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         self.assertNotIn(b"response.completed", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Raw spacing preserved byte-identically in the final stream.
-        self.assertEqual(cap.blob, source)
+        # Raw spacing preserved: the compact no-space frame appears
+        # byte-identically exactly once, in its original relative order
+        # (after the spaced labelled frame, before the answer events),
+        # and every nonterminal frame is byte-exact raw passthrough
+        # (order 044-a raw-framing review: only the terminal response
+        # object is re-rendered with the automatic zero-edit metadata;
+        # the no-space data line is invisible to _frames, hence the
+        # raw checks).
+        self.assertEqual(cap.blob.count(frames[5]), 1)
+        self.assertLess(cap.blob.index(frames[4]), cap.blob.index(frames[5]))
+        self.assertLess(
+            cap.blob.index(frames[5]),
+            cap.blob.index(b'"type":"response.output_text.delta"'))
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_lifecycle_tool_snapshot_not_safe_prefix(self) -> None:
@@ -1196,8 +1367,13 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         self.assertNotIn(b"response.completed", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Final stream: tool snapshot preserved raw, in order, no review.
-        self.assertEqual(cap.blob, source)
+        # Final stream: tool snapshot preserved raw, once, in order, no
+        # review (order 044-a raw-framing review: byte-exact raw prefix
+        # proof; only the terminal response object is re-rendered with
+        # the automatic zero-edit metadata).
+        self.assertEqual(cap.blob.count(tool_frame), 1)
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_unknown_shape_reasoning_part_not_safe_prefix(self) -> None:
@@ -1232,8 +1408,13 @@ class LabelAndAmbiguityTests(_ReasoningStreamingBase):
         self.assertNotIn(b"response.output_text.delta", snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Unknown-shape frame preserved raw, once, in its original place.
-        self.assertEqual(cap.blob, source)
+        # Unknown-shape frame preserved raw, once, in its original
+        # place (order 044-a raw-framing review: byte-exact raw prefix
+        # proof; only the terminal response object is re-rendered with
+        # the automatic zero-edit metadata).
+        self.assertEqual(cap.blob.count(unknown_frame), 1)
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_malformed_frames_preserved_no_loss(self) -> None:
@@ -1426,32 +1607,45 @@ class OrderAndReplayTests(_ReasoningStreamingBase):
     def test_reasoning_prefix_exact_once_no_replay(self) -> None:
         # Zero-review control through the actual transparent handler:
         # every frame (reasoning and answer) appears exactly once in the
-        # final bytes; no prefix replay, no loss, byte-identical.
+        # final bytes; no prefix replay, no loss (order 044-a: the
+        # terminal response object carries the automatic zero-edit
+        # metadata, so the whole-wire comparison is parsed).
         payloads = _stream_payloads(_CLEAN)
         source = _render_stream(payloads)
         self.harness.upstream(before=source, after=b"")
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, source)
         self.assertEqual(body.count(_CANARY), 5)
-        for payload in payloads:
+        for payload in payloads[:-1]:
             frame = _frame(payload)
             self.assertEqual(body.count(frame), 1,
                              f"frame not exactly once: {frame[:60]!r}")
+        got, want = _frames(body), _frames(source)
+        self.assertEqual(got[:-1], want[:-1])
+        terminal = got[-1]
+        self.assertEqual(terminal["type"], "response.completed")
+        response = terminal["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0),
+        )
+        del response["llm_language_repair"]
+        self.assertEqual(response, want[-1]["response"])
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_later_reasoning_after_answer_preserves_order(self) -> None:
         # Zero-review control: later reasoning after the answer delta
         # keeps its original position (after the answer, before the
-        # terminal copies); no reordering, byte-identical.
+        # terminal copies); no reordering (order 044-a: the terminal
+        # response object carries the automatic zero-edit metadata,
+        # so the whole-wire comparison is parsed).
         payloads = _later_reasoning_payloads(_CLEAN)
         source = _render_stream(payloads)
         self.harness.upstream(before=source, after=b"")
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, source)
         del1 = _frame(_reasoning_delta(4, _REASONING_DEL1))
         del2 = _frame(_reasoning_delta(8,
                                        "preverim obliko zveze nadalje."))
@@ -1460,6 +1654,17 @@ class OrderAndReplayTests(_ReasoningStreamingBase):
         self.assertLess(body.index(b"response.output_text.delta"),
                         body.index(del2))
         self.assertLess(body.index(del2), body.index(b"response.completed"))
+        got, want = _frames(body), _frames(source)
+        self.assertEqual(got[:-1], want[:-1])
+        terminal = got[-1]
+        self.assertEqual(terminal["type"], "response.completed")
+        response = terminal["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0),
+        )
+        del response["llm_language_repair"]
+        self.assertEqual(response, want[-1]["response"])
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_later_reasoning_after_answer_order_with_edit(self) -> None:
@@ -1478,8 +1683,18 @@ class OrderAndReplayTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, _expected_final(payloads, _EDITED_ANSWER))
-        self.assertNotIn(b"presenetliv", body)
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame (including the out-of-band later reasoning) and the
+        # exact automatic metadata (final accepted edit ledger) on the
+        # terminal response object.
+        self._assert_terminal_with_metadata(
+            body, _expected_final(payloads, _EDITED_ANSWER),
+            rd.build_complete(
+                _ANSWER, _answer_edit_triples(), _EDITED_ANSWER, 1, 0))
+        # The raw typo survives only as the metadata's original_text
+        # occurrences; every delivered answer copy is clean.
+        self.assertEqual(body.count(b"presenetliv"),
+                         _ANSWER.count("presenetliv"))
         del1 = _frame(_reasoning_delta(4, _REASONING_DEL1))
         del2 = _frame(_reasoning_delta(8,
                                        "preverim obliko zveze nadalje."))
@@ -1526,8 +1741,19 @@ class OrderAndReplayTests(_ReasoningStreamingBase):
         self.assertEqual(status, 200)
         expected = _expected_final(payloads, _EDITED_ANSWER,
                                    strip_logprobs=True)
-        self.assertEqual(body, expected)
-        self.assertNotIn(b"presenetliv", body)
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame (edited answer copies plus the stripped answer
+        # logprobs; protected reasoning and user metadata untouched)
+        # and the exact automatic metadata on the terminal response
+        # object.
+        self._assert_terminal_with_metadata(
+            body, expected,
+            rd.build_complete(
+                _ANSWER, _answer_edit_triples(), _EDITED_ANSWER, 1, 0))
+        # The raw typo survives only as the metadata's original_text
+        # occurrences; every delivered answer copy is clean.
+        self.assertEqual(body.count(b"presenetliv"),
+                         _ANSWER.count("presenetliv"))
         # Reasoning prefix exactly once despite the shifted tail length.
         self.assertEqual(body.count(_CANARY), 5)
         self.assertEqual(body.count(b'"logprobs"'), 1)
@@ -1621,9 +1847,13 @@ class OrderAndReplayTests(_ReasoningStreamingBase):
         self.assertNotIn(_CLEAN.encode(), snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Final control: byte-identical zero-review delivery; the
+        # Final control: zero-review delivery with byte-exact raw
+        # passthrough of every nonterminal frame (order 044-a raw-
+        # framing review: only the terminal response object is
+        # re-rendered with the automatic zero-edit metadata); the
         # summary canary appears once per summary copy (5 copies).
-        self.assertEqual(cap.blob, source)
+        self._assert_terminal_with_metadata(
+            cap.blob, source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(cap.blob.count(canary), 5)
         self.assertEqual(self.harness.review_calls(), 0)
 
@@ -1800,8 +2030,13 @@ class LogprobsAndMetadataTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, _expected_final(payloads,
-                                               strip_logprobs=True))
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame (stripped answer logprobs; protected reasoning and user
+        # metadata untouched) and the exact automatic zero-edit
+        # metadata on the terminal response object.
+        self._assert_terminal_with_metadata(
+            body, _expected_final(payloads, strip_logprobs=True),
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         # Only the protected reasoning part and the user metadata keep a
         # logprobs key.
         self.assertEqual(body.count(b'"logprobs"'), 2)
@@ -2249,8 +2484,13 @@ class R6DefinedLogprobsTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, _expected_final(payloads,
-                                               strip_logprobs=True))
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame (stripped answer logprobs; three same-named metadata
+        # copies survive) and the exact automatic zero-edit metadata on
+        # the terminal response object.
+        self._assert_terminal_with_metadata(
+            body, _expected_final(payloads, strip_logprobs=True),
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertIn(b'"type":"response.completed"', body)
         # Three same-named metadata copies survive (part-done,
         # item-done, completed envelope); no defined-location copy.
@@ -2395,7 +2635,11 @@ class CancellationAndBackpressureTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, clean_source)
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame; only the terminal response object is re-rendered with
+        # the automatic zero-edit metadata.
+        self._assert_terminal_with_metadata(
+            body, clean_source, rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_slow_upstream_not_charged_to_delivery_budget(self) -> None:
@@ -2415,7 +2659,12 @@ class CancellationAndBackpressureTests(_ReasoningStreamingBase):
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream(), timeout=20.0)
         self.assertEqual(status, 200)
-        self.assertEqual(body, _render_stream(payloads))
+        # Order 044-a: byte-exact raw passthrough of every nonterminal
+        # frame; only the terminal response object is re-rendered with
+        # the automatic zero-edit metadata.
+        self._assert_terminal_with_metadata(
+            body, _render_stream(payloads),
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0))
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_stalled_client_bounded_no_completed(self) -> None:

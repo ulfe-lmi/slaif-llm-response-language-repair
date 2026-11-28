@@ -49,6 +49,7 @@ runtime with the same test bytes.
 from __future__ import annotations
 
 import http.client
+import json
 import sys
 import threading
 import unittest
@@ -58,6 +59,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 import sse_streaming  # noqa: E402
 import tests.test_reasoning_streaming as _trs  # noqa: E402
 from tests.test_reasoning_streaming import (  # noqa: E402
@@ -403,6 +405,34 @@ def _gated_neg_exchange(harness: _ReasoningHarness, body: bytes,
 
 
 # ---------------------------------------------------------------------------
+# Order 044-a terminal metadata: the automatic extension on these
+# streams (reasoning item first => answer at output_index 1,
+# content_index 0).  Every non-terminal frame stays frame-identical;
+# the terminal response carries exactly the authoritative outcome.
+# ---------------------------------------------------------------------------
+def _assert_terminal_metadata(
+    case: unittest.TestCase,
+    got: bytes,
+    want: bytes,
+    original: str,
+    edits: list[tuple[int, int, str]],
+    delivered: str,
+) -> None:
+    got_frames = _trs._frames(got)
+    want_frames = _trs._frames(want)
+    case.assertEqual(got_frames[:-1], want_frames[:-1])
+    got_terminal = got_frames[-1]
+    case.assertEqual(got_terminal["type"], "response.completed")
+    got_response = got_terminal["response"]
+    case.assertEqual(
+        got_response["llm_language_repair"],
+        rd.build_complete(original, edits, delivered, 1, 0),
+    )
+    del got_response["llm_language_repair"]
+    case.assertEqual(got_response, want_frames[-1]["response"])
+
+
+# ---------------------------------------------------------------------------
 # Import identity: the claimed boundary is the runtime of the tree
 # containing THIS file - no stale checkout via accidental sys.path,
 # no fake of the module under test.
@@ -498,7 +528,7 @@ class MinimalLifecycleEarlyReceiptTests(_MinimalStreamingBase):
         # Zero-review control: completed answer unchanged, raw bytes
         # end-to-end, no prefix replay (reasoning canary appears once
         # per copy: delta/done/part/item/completed = 5).
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(cap.blob.count(_CANARY_039), 5)
         self.assertEqual(self.harness.review_calls(), 0)
 
@@ -556,25 +586,51 @@ class MinimalLifecycleEarlyReceiptTests(_MinimalStreamingBase):
         self.assertEqual(cap.status, 200)
         # Final: exact repaired answer at every answer copy, reasoning
         # untouched (canary once per copy = 5), exactly one review.
-        self.assertEqual(cap.blob,
-                         _expected_edited(payloads, _EDITED_ANSWER))
-        self.assertNotIn(b"presenetliv", cap.blob)
+        _assert_terminal_metadata(
+            self,
+            cap.blob,
+            _expected_edited(payloads, _EDITED_ANSWER),
+            _ANSWER,
+            [(6, 17, "presenetljiv"), (34, 45, "presenetljiv")],
+            _EDITED_ANSWER,
+        )
+        # The original typo appears only as the terminal extension's
+        # exact original_text, never in any answer copy (order 044-a).
+        for frame in _trs._frames(cap.blob)[:-1]:
+            self.assertNotIn("presenetliv", json.dumps(frame))
         self.assertEqual(cap.blob.count(_CANARY_039), 5)
         self.assertEqual(self.harness.review_calls(), 1)
 
     def test_minimal_prefix_one_shot_byte_identical_zero_review(
             self) -> None:
         """Content control (no barrier): the completed minimal stream
-        is delivered whole, byte-identically, with zero review on both
-        epochs (old runtime: buffered whole-body path; 039 runtime:
-        early prefix plus ordinal-validated tail)."""
+        is delivered whole with zero review on both epochs (old
+        runtime: buffered whole-body path; 039 runtime: early prefix
+        plus ordinal-validated tail); every frame stays unchanged and
+        the terminal response object carries the automatic zero-edit
+        metadata (order 044-a)."""
         payloads = _minimal_stream_payloads(_CLEAN)
         source = _render_stream(payloads)
         self.harness.upstream(before=source, after=b"")
         status, body = _one_shot(self.harness.proxy_port,
                                  _contract_body_stream())
         self.assertEqual(status, 200)
-        self.assertEqual(body, source)
+        got = [json.loads(line[len(b"data: "):])
+               for line in body.split(b"\n")
+               if line.startswith(b"data: ")]
+        want = [json.loads(line[len(b"data: "):])
+                for line in source.split(b"\n")
+                if line.startswith(b"data: ")]
+        self.assertEqual(got[:-1], want[:-1])
+        terminal = got[-1]
+        self.assertEqual(terminal["type"], "response.completed")
+        response = terminal["response"]
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(_CLEAN, [], _CLEAN, 1, 0),
+        )
+        del response["llm_language_repair"]
+        self.assertEqual(response, want[-1]["response"])
         self.assertEqual(self.harness.review_calls(), 0)
 
 
@@ -618,8 +674,10 @@ class MinimalLookalikeBoundaryTests(_MinimalStreamingBase):
             pre_release_check=held_view)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        # Lookalike preserved raw, exactly once, in its original place.
-        self.assertEqual(cap.blob, source)
+        # Lookalike preserved raw, exactly once, in its original
+        # place; the final stream differs only by the automatic
+        # zero-edit terminal metadata (order 044-a).
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(cap.blob.count(frames[1]), 1)
 
     def test_extra_event_key_lookalike_stays_conservative(self) -> None:
@@ -692,7 +750,7 @@ class EmbeddedCarrierTests(_MinimalStreamingBase):
             pre_release_check=held_view)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(self.harness.review_calls(), 0)
 
 
@@ -755,7 +813,7 @@ class PostPrefixLatchTests(_MinimalStreamingBase):
             pre_release_check=held_view)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_answer_frame_after_safe_prefix_latches_later_reasoning(
@@ -810,7 +868,7 @@ class PostPrefixLatchTests(_MinimalStreamingBase):
             pre_release_check=held_view)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(self.harness.review_calls(), 0)
 
 
@@ -847,7 +905,7 @@ class FullSnapshotUnchangedTests(_MinimalStreamingBase):
         self.assertNotIn(_CLEAN.encode(), snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(self.harness.review_calls(), 0)
 
     def test_full_snapshot_with_reasoning_output_still_early(self) -> None:
@@ -895,7 +953,7 @@ class FullSnapshotUnchangedTests(_MinimalStreamingBase):
         self.assertNotIn(_CLEAN.encode(), snapshot)
         self.assertIsNone(cap.error, f"client error: {cap.error!r}")
         self.assertEqual(cap.status, 200)
-        self.assertEqual(cap.blob, source)
+        _assert_terminal_metadata(self, cap.blob, source, _CLEAN, [], _CLEAN)
         self.assertEqual(self.harness.review_calls(), 0)
 
 

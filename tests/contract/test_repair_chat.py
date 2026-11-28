@@ -193,8 +193,9 @@ def write_home(base: Path, config: str | None, models: str | None = None) -> Pat
 
 
 def config_for(
-    server: Server,
+    server: Server | None = None,
     *,
+    base_url: str | None = None,
     model: str | None = "alpha",
     effort: str | None = "low",
     catalog: str | None = None,
@@ -203,6 +204,9 @@ def config_for(
     headers: dict[str, str] | None = None,
     extra: str = "",
 ) -> str:
+    if base_url is None:
+        assert server is not None, "config_for needs server or base_url"
+        base_url = server.base_url()
     lines = [f'model = "{model}"', 'model_provider = "prov"']
     if effort is not None:
         lines.append(f'model_reasoning_effort = "{effort}"')
@@ -212,7 +216,7 @@ def config_for(
         "",
         "[model_providers.prov]",
         'name = "Synthetic"',
-        f'base_url = "{server.base_url()}"',
+        f'base_url = "{base_url}"',
         f'wire_api = "{wire_api}"',
         "requires_openai_auth = false",
     ]
@@ -559,7 +563,9 @@ def test_request_shape_and_client_owned_headers(tmp_path: Path) -> None:
     ]
     for forbidden in ("tools", "previous_response_id", "conversation", "metadata"):
         assert forbidden not in body
-    assert req.header("X-LLM-Language-Repair-Details") == "1"
+    # Order 044-a: the extension is automatic on the proxy side; the
+    # client sends no opt-in header at all.
+    assert req.header("X-LLM-Language-Repair-Details") is None
     assert req.header("Authorization") == f"Bearer {KEY}"
     assert (req.header("Content-Type") or "").startswith("application/json")
     assert "request mode: buffered (completed response)" in proc.stdout
@@ -1268,7 +1274,6 @@ def test_extension_edits_summary_and_unicode_original(tmp_path: Path) -> None:
 def test_client_owned_headers_cannot_be_overridden(tmp_path: Path) -> None:
     for index, (name, value) in enumerate(
         [
-            ("x-llm-language-repair-details", "0"),
             ("Authorization", "Bearer other"),
             ("content-type", "text/plain"),
         ]
@@ -1280,6 +1285,22 @@ def test_client_owned_headers_cannot_be_overridden(tmp_path: Path) -> None:
         assert "header" in (proc.stderr + proc.stdout).lower()
         assert "Traceback" not in proc.stderr
         assert server.requests == []
+
+
+def test_configured_details_header_is_plain_user_header(tmp_path: Path) -> None:
+    # Order 044-a: the retired opt-in header is no longer client-owned,
+    # so a configured value is a plain validated user header that the
+    # client sends as-is (the proxy strips it before the main forward).
+    with owned_server(
+        [json_spec(response_obj(output=[message_output("Odgovor.")]))]
+    ) as server:
+        home = write_home(
+            tmp_path,
+            config_for(server, headers={"x-llm-language-repair-details": "0"}),
+        )
+        proc = run_client(home, "Hej.\n")
+    assert proc.returncode == 0
+    assert server.requests[0].header("x-llm-language-repair-details") == "0"
 
 
 def test_crlf_header_value_rejected(tmp_path: Path) -> None:
@@ -1301,7 +1322,9 @@ def test_valid_extra_header_is_sent(tmp_path: Path) -> None:
         proc = run_client(home, "Hej.\n")
     assert proc.returncode == 0
     assert server.requests[0].header("x-synthetic") == "da"
-    assert server.requests[0].header("X-LLM-Language-Repair-Details") == "1"
+    assert (
+        server.requests[0].header("X-LLM-Language-Repair-Details") is None
+    )
 
 
 def test_unexpected_fixture_errors_are_collected_not_masked(tmp_path: Path) -> None:
@@ -1656,3 +1679,121 @@ def test_control_chars_in_slug_rendered_visibly(tmp_path: Path) -> None:
     assert "evil\\u001b[2Jx" in proc.stdout
     assert "\u001b" not in proc.stdout
     assert server.requests[0].json_body["model"] == slug
+
+
+# ---------------------------------------------------------------------------
+# Order 044-a R6: permanent actual CLI + official SDK + real transparent
+# proxy E2E.  The fake endpoints live ONLY behind the real proxy (scripted
+# main upstream and owned fake reviewer endpoint); nothing fabricates the
+# extension - the proxy attaches llm_language_repair automatically.
+# ---------------------------------------------------------------------------
+
+
+def _load_concept_details_harness() -> Any:
+    import importlib.util
+
+    path = REPO_ROOT / "concept-verification" / "tests" / "test_repair_details_integration.py"
+    spec = importlib.util.spec_from_file_location(
+        "oap044_concept_details_integration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _client_json_body(answer: str) -> bytes:
+    # The SDK-compatible completed plain-answer envelope the scripted
+    # main upstream serves behind the real proxy (the proxy, never the
+    # fake, supplies the repair extension).
+    return json.dumps(
+        response_obj(output=[message_output(answer)]), ensure_ascii=False
+    ).encode("utf-8")
+
+
+def _main_request_has_details_header(headers: dict[str, str]) -> bool:
+    return any(key.lower() == "x-llm-language-repair-details" for key in headers)
+
+
+def test_repair_details_automatic_end_to_end_behind_real_proxy(
+    tmp_path: Path,
+) -> None:
+    """Order 044-a R6: real client (official SDK, buffered mode) -> real
+    transparent ConceptProxy (real RepairEngine, pinned Pandoc, real
+    tiny corpus, real reviewer child) -> scripted main upstream.  The
+    extension is AUTOMATIC on both outcomes - zero-edit exact original
+    and accepted edit with code-point ranges - and the retired
+    control header is absent from every main forward."""
+    concept = _load_concept_details_harness()
+    records: list[dict[str, object]] = []
+    observed = threading.Event()
+    harness = concept._SseDetailsHarness(
+        records, observed, review_usage=[dict(concept._U1)]
+    )
+    try:
+        config = config_for(
+        None, base_url=f"http://127.0.0.1:{harness.proxy_port}/v1"
+    )
+        models = json.dumps(CATALOG_2, ensure_ascii=True)
+        home = write_home(tmp_path / "home1", config, models=models)
+        # Turn 1: zero-edit.  The scripted answer carries no suspicion:
+        # zero review, exact original == delivered, "no edits".
+        clean = concept._CLEAN
+        harness.upstream(
+            before=_client_json_body(clean),
+            after=b"",
+            content_type="application/json",
+        )
+        proc = run_client(home, "Ponovi besedo.\n", timeout=120)
+        assert proc.returncode == 0, proc.stderr
+        out = proc.stdout
+        assert "request mode: buffered (completed response)" in out
+        assert f"Delivered response\n{clean}" in out
+        assert f"Original response\n{clean}" in out
+        assert "Applied edits: no edits" in out
+        assert "Original response was not provided." not in out
+        # Exactly one main forward, no retired control header on it.
+        mains = harness.main_requests()
+        assert len(mains) == 1
+        assert mains[0]["path"] == "/v1/responses"
+        assert not _main_request_has_details_header(mains[0]["headers"])
+        forward = json.loads(mains[0]["body"].decode("utf-8"))
+        assert forward["reasoning"] == {"effort": "low"}
+        assert forward["store"] is False and forward["stream"] is False
+        # Zero review with honest unknown usage for the clean turn.
+        assert harness.review_calls() == 0
+        assert records == [{"review_calls": 0, "reviewer_usage": "unknown"}]
+        # Turn 2: accepted edit.  One target occurrence is reviewed by
+        # the real reviewer child against the owned fake endpoint; the
+        # proxy delivers the repaired answer with the exact automatic
+        # edit mapping, which the client renders as ranges.
+        edited_source = "To je presenetliv zapisano."
+        edited_delivered = "To je presenetljiv zapisano."
+        assert edited_source.count("presenetliv") == 1
+        harness.upstream(
+            before=_client_json_body(edited_source),
+            after=b"",
+            content_type="application/json",
+        )
+        home2 = write_home(tmp_path / "home2", config, models=models)
+        proc = run_client(home2, "Ispravi besedo.\n", timeout=120)
+        assert proc.returncode == 0, proc.stderr
+        out = proc.stdout
+        assert f"Delivered response\n{edited_delivered}" in out
+        assert f"Original response\n{edited_source}" in out
+        assert "Applied edits: 1 edit(s), code-point ranges: 6-17 -> 6-18" in out
+        assert "Original response was not provided." not in out
+        # Exactly one more main forward (still no control header) and
+        # exactly one review call with the known usage.
+        mains = harness.main_requests()
+        assert len(mains) == 2
+        assert mains[1]["path"] == "/v1/responses"
+        assert not _main_request_has_details_header(mains[1]["headers"])
+        assert harness.review_calls() == 1
+        assert records == [
+            {"review_calls": 0, "reviewer_usage": "unknown"},
+            {"review_calls": 1, "reviewer_usage": dict(concept._U1)},
+        ]
+        assert observed.wait(15.0), "no usage observation"
+    finally:
+        harness.close()

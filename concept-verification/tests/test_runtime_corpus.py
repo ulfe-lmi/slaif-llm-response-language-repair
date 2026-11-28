@@ -46,6 +46,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from config import RUNTIME_CORPUS_BUSY_TIMEOUT_SECONDS  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from runtime_corpus import (  # noqa: E402
@@ -632,6 +633,48 @@ def _replace_both_payload(usage: object = _ABSENT) -> bytes:
     )
 
 
+def _sse_frames(raw: bytes) -> list[dict[str, object]]:
+    return [
+        json.loads(line[len(b"data: "):])
+        for line in raw.split(b"\n")
+        if line.startswith(b"data: ")
+    ]
+
+
+def _assert_zero_edit_json(
+    case: unittest.TestCase, payload: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: the completed JSON envelope equals the source
+    envelope with exactly the automatic zero-edit metadata added
+    (exact original, EMPTY edits, positions 0/0)."""
+    envelope = json.loads(payload.decode("utf-8"))
+    case.assertEqual(
+        envelope["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del envelope["llm_language_repair"]
+    case.assertEqual(envelope, json.loads(source.decode("utf-8")))
+
+
+def _assert_zero_edit_sse(
+    case: unittest.TestCase, payload: bytes, text: str, source: bytes
+) -> None:
+    """Order 044-a: every non-terminal SSE frame is parsed-equal to the
+    source; the terminal response equals the source terminal response
+    plus exactly the automatic zero-edit metadata."""
+    got, want = _sse_frames(payload), _sse_frames(source)
+    case.assertEqual(got[:-1], want[:-1])
+    terminal = got[-1]
+    case.assertEqual(terminal["type"], "response.completed")
+    response = terminal["response"]
+    case.assertEqual(
+        response["llm_language_repair"],
+        rd.build_complete(text, [], text, 0, 0),
+    )
+    del response["llm_language_repair"]
+    case.assertEqual(response, want[-1]["response"])
+
+
 class RuntimeEvidenceHttpTests(unittest.TestCase):
     """Actual HTTP: real ConceptProxy -> real engine (qualified Pandoc and
     real tiny SQLite) -> real ResponsesReviewer; synthetic upstreams only.
@@ -708,7 +751,10 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     )
                     source = self.JSON_SOURCE
                 self.assertEqual(status, 200, label)
-                self.assertEqual(payload, source, label)
+                if stream:
+                    _assert_zero_edit_sse(self, payload, TEXT, source)
+                else:
+                    _assert_zero_edit_json(self, payload, TEXT, source)
                 self.assertEqual(len(_FakeUpstream.recorded), 0, label)
             finally:
                 harness.close()
@@ -824,7 +870,7 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                         _replace_both_payload(),
                     )
                     self.assertEqual(status, 200)
-                    self.assertEqual(payload, self.JSON_SOURCE)
+                    _assert_zero_edit_json(self, payload, TEXT, self.JSON_SOURCE)
                     self.assertEqual(len(_FakeUpstream.recorded), 0)
                 finally:
                     harness.close()
@@ -867,7 +913,10 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     )
                 self.assertEqual(status, 200)
                 source = self.SSE_SOURCE if stream else self.JSON_SOURCE
-                self.assertEqual(body, source)
+                if stream:
+                    _assert_zero_edit_sse(self, body, TEXT, source)
+                else:
+                    _assert_zero_edit_json(self, body, TEXT, source)
                 self.assertEqual(len(_FakeUpstream.recorded), 1)
                 self.assertEqual(len(observed), 1)
                 traces = harness.traces()
@@ -936,7 +985,7 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     self.JSON_SOURCE, "application/json", False, self._late_payload()
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(payload, self.JSON_SOURCE)
+                _assert_zero_edit_json(self, payload, TEXT, self.JSON_SOURCE)
                 self.assertEqual(len(_FakeUpstream.recorded), 1)
                 traces = harness.traces()
                 self.assertEqual(len(traces), 1)
@@ -1014,7 +1063,7 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     self.JSON_SOURCE, "application/json", False, self._late_payload()
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(payload, self.JSON_SOURCE)
+                _assert_zero_edit_json(self, payload, TEXT, self.JSON_SOURCE)
                 self.assertEqual(len(_FakeUpstream.recorded), 1)
                 status, payload = harness.request(
                     self.JSON_SOURCE, "application/json", False,
@@ -1065,7 +1114,7 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     _replace_both_payload(),
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(payload, self.JSON_SOURCE)
+                _assert_zero_edit_json(self, payload, TEXT, self.JSON_SOURCE)
                 self.assertFalse(missing.exists())
                 for blob in (payload, json.dumps(observed, ensure_ascii=False).encode()):
                     self.assertNotIn(canary.encode(), blob)
@@ -1089,7 +1138,7 @@ class RuntimeEvidenceHttpTests(unittest.TestCase):
                     self.JSON_SOURCE, "application/json", False, self._late_payload()
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(payload, self.JSON_SOURCE)
+                _assert_zero_edit_json(self, payload, TEXT, self.JSON_SOURCE)
                 for blob in (payload, json.dumps(observed, ensure_ascii=False).encode()):
                     self.assertNotIn(canary.encode(), blob)
                 for trace in harness.traces():

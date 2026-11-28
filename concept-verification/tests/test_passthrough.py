@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
+import repair_details as rd  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from tests.test_responses_contract import (  # noqa: E402
     _CLEAN_ANSWER,
@@ -365,7 +366,23 @@ class PassthroughTests(unittest.TestCase):
     def test_clean_answer_is_unchanged_without_review(self):
         Upstream.content_type = "application/json"
         Upstream.source = _json_completed(_CLEAN_ANSWER)
-        self.assertEqual(self.request(body=self.candidate())[:2], (200, Upstream.source))
+        status, body, _ = self.request(body=self.candidate())
+        self.assertEqual(status, 200)
+        # Zero review: the answer text is unchanged and the automatic
+        # metadata is exactly complete with the exact original and
+        # EMPTY edits (order 044-a) - no other wire byte differs from
+        # the upstream source.
+        envelope = json.loads(body.decode("utf-8"))
+        self.assertEqual(
+            envelope["output"][0]["content"][0]["text"], _CLEAN_ANSWER
+        )
+        self.assertEqual(
+            envelope["llm_language_repair"],
+            rd.build_complete(_CLEAN_ANSWER, [], _CLEAN_ANSWER, 0, 0),
+        )
+        base = json.loads(Upstream.source.decode("utf-8"))
+        del envelope["llm_language_repair"]
+        self.assertEqual(envelope, base)
         self.assert_no_review()
 
     def test_streaming_final_answer_is_repaired_consistently(self):
@@ -374,7 +391,28 @@ class PassthroughTests(unittest.TestCase):
         status, body, _ = self.request(body=self.candidate(stream=True, tools=[]))
         self.assertEqual(status, 200)
         self.assertIn(_TEXT_EDITED_T0.encode(), body)
-        self.assertNotIn(TEXT.encode(), body)
+        # The original answer text now appears on the wire EXACTLY
+        # once: as llm_language_repair.original_text in the terminal
+        # response object (order 044-a automatic metadata) - never in
+        # any delta/part/item frame.
+        marker = b'"type":"response.completed"'
+        self.assertEqual(body.count(marker), 1)
+        prefix = body[: body.rindex(marker)]
+        terminal = body[body.rindex(marker):]
+        self.assertNotIn(TEXT.encode(), prefix)
+        # Anchor at the data-frame prefix so the JSON object is
+        # complete, then take the frame up to its delimiter.
+        data_idx = body.rindex(b"data: ", 0, body.rindex(marker))
+        frame = body[data_idx + 6: body.index(b"\n\n", data_idx)]
+        response = json.loads(frame)["response"]
+        self.assertEqual(
+            response["output"][0]["content"][0]["text"], _TEXT_EDITED_T0
+        )
+        self.assertEqual(
+            response["llm_language_repair"],
+            rd.build_complete(TEXT, [(6, 17, "tako")], _TEXT_EDITED_T0, 0, 0),
+        )
+        self.assertEqual(terminal.count(TEXT.encode()), 1)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
     def test_streaming_tool_events_are_unchanged(self):
