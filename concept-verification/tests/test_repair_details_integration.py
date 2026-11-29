@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import json
 import socket
 import sys
@@ -52,6 +53,7 @@ import composed_validation  # noqa: E402
 import proxy  # noqa: E402
 import repair_details  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import DEFAULT_POLICY  # noqa: E402
 from tests.test_reasoning_streaming import (  # noqa: E402
     _ANSWER,
     _CANARY,
@@ -1112,7 +1114,17 @@ class DetailsAcceptanceTests(_DetailsCase):
         # original + empty edits), while the actual attempts and the
         # unknown aggregate stay recorded.
         answer = _long_answer()  # two actual batches at default B
-        self.harness = _Harness(answer, self.records, self.observed)
+        # Order 045-b axis separation: the unchanged 6-occurrence
+        # 1025-cp fixture must keep its intended TWO actual batches,
+        # so this fixture pins the explicit old-four targets_per_call
+        # (every other policy value unchanged) into the existing
+        # harness, which passes the SAME instance to its real engine
+        # and real reviewer.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
+        self.harness = _Harness(
+            answer, self.records, self.observed, policy=self.policy
+        )
         harness = self.harness
         harness.reviewer.fault_payloads = [None, b"not-json"]
         status, _headers, body = _strict_exchange_details(harness, ["1"])
@@ -1146,11 +1158,20 @@ class DetailsRequestLocalTests(_DetailsCase):
 
     def test_request_local_reset_between_exchanges(self) -> None:
         answer = _long_answer()
+        # Order 045-b axis separation: the unchanged 6-occurrence
+        # 1025-cp fixture must keep its intended TWO actual batches,
+        # so this fixture pins the explicit old-four targets_per_call
+        # (every other policy value unchanged) into the existing
+        # harness, which passes the SAME instance to its real engine
+        # and real reviewer.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
         self.harness = _Harness(
             answer,
             self.records,
             self.observed,
             review_usage=[dict(_U1), dict(_U2)],
+            policy=self.policy,
         )
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, ["1"])
@@ -1482,11 +1503,20 @@ class DetailsMultiEditTests(_DetailsCase):
     ) -> None:
         answer = _long_answer()  # 6 occurrences, 1025 cp, B = 2
         self.assertEqual(answer.count(_TARGET), 6)
+        # Order 045-b axis separation: the unchanged 6-occurrence
+        # 1025-cp fixture must keep its intended TWO actual batches,
+        # so this fixture pins the explicit old-four targets_per_call
+        # (every other policy value unchanged) into the existing
+        # harness, which passes the SAME instance to its real engine
+        # and real reviewer.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
         self.harness = _Harness(
             answer,
             self.records,
             self.observed,
             review_usage=[dict(_U1), dict(_U2)],
+            policy=self.policy,
         )
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, ["1"])

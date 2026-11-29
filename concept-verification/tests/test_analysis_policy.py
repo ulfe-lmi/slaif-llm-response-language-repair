@@ -18,6 +18,7 @@ never a skip.  No live model, corpus, network or quality claim
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import json
 import os
@@ -46,6 +47,7 @@ from pandoc_protection import (  # noqa: E402
     protect_with_pandoc,
 )
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import DEFAULT_POLICY  # noqa: E402
 from runtime_corpus import RuntimeCorpus  # noqa: E402
 from tests.test_evidence_budget import (  # noqa: E402
     _HEALTHY,
@@ -660,14 +662,23 @@ class UsefulRepairTests(unittest.TestCase):
         _FakeUpstream.status = 200
         _FakeUpstream.delay = 0.0
         _FakeUpstream.payload = b"{}"
+        # Order 045-b axis separation: this class's unchanged fake
+        # responses contain exactly four proposal IDs, so the class
+        # pins the explicit old-four targets_per_call (every other
+        # policy value unchanged) for BOTH the real reviewer and its
+        # real engine to keep the original one-batch four-target
+        # shape under test.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
         self.reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.port}/v1",
             "test-model",
             timeout=5.0,
             api_key="fake-key",
+            policy=self.policy,
         )
         self.engine = proxy.RepairEngine(
-            self.db, self.reviewer, pandoc=self.pandoc
+            self.db, self.reviewer, pandoc=self.pandoc, policy=self.policy
         )
 
     def tearDown(self) -> None:
@@ -822,14 +833,23 @@ class FreshRequestAfterBypassTests(unittest.TestCase):
             ],
             usage={"input_tokens": 10, "output_tokens": 20, "total_tokens": 30},
         )
+        # Order 045-b axis separation: this class's unchanged fake
+        # responses contain exactly four proposal IDs, so the class
+        # pins the explicit old-four targets_per_call (every other
+        # policy value unchanged) for BOTH the real reviewer and its
+        # real engine to keep the original one-batch four-target
+        # shape under test.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
         self.reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.server.server_address[1]}/v1",
             "test-model",
             timeout=5.0,
             api_key="fake-key",
+            policy=self.policy,
         )
         self.engine = proxy.RepairEngine(
-            self.db, self.reviewer, pandoc=self.pandoc
+            self.db, self.reviewer, pandoc=self.pandoc, policy=self.policy
         )
 
     def tearDown(self) -> None:
@@ -919,7 +939,16 @@ class ProxyRoundTripTests(unittest.TestCase):
     owned worker; only the main and review endpoints are synthetic."""
 
     def setUp(self) -> None:
-        self.harness = _Harness(usage_observer=self._observe)
+        # Order 045-b axis separation: this class's unchanged fake
+        # responses contain exactly four proposal IDs, so the class
+        # pins the explicit old-four targets_per_call (every other
+        # policy value unchanged) into the existing harness, which
+        # already pairs the same instance for its real engine and
+        # real reviewer, to keep the original one-batch four-target
+        # shape under test.  Not a default-policy run; every other
+        # assertion, payload and failure expectation is unchanged.
+        self.policy = dataclasses.replace(DEFAULT_POLICY, targets_per_call=4)
+        self.harness = _Harness(usage_observer=self._observe, policy=self.policy)
         self.records: list[dict[str, object]] = []
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

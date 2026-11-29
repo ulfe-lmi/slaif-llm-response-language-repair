@@ -61,5 +61,5 @@ jobs:
       - name: Assert protected scientific surfaces are unchanged
         run: git diff --exit-code 4507cc78e333c0e48226b64266121171b7b8cea8 -- PLAN.md CRITICAL.md oap/bootstrap-sources.lock.json docs/bootstrap
 
-      - name: Candidate governance review bound to order 045-a
-        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/045-a-review-target-default-20.md --order-sha256 d1b015d8210b81720453d2a5e11bb874855888f861ae2773a76185a6f6b0ee2d --accepted-ref c91ec8215b68f94c883d17c0381f00b7acd1209a --order-id 045-a
+      - name: Candidate governance review bound to order 045-b
+        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/045-b-review-target-default-20-forward-correction.md --order-sha256 b199e119193cc38d6dc688d1be11cd92c2e5047e523aac6a30ee7a29be94146d --accepted-ref c91ec8215b68f94c883d17c0381f00b7acd1209a --order-id 045-b
