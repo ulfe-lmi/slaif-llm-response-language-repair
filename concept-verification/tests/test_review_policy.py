@@ -62,9 +62,9 @@ class ShippedFileTests(unittest.TestCase):
             policy,
             rp.ReviewPolicy(
                 characters_per_call=1024,
-                targets_per_call=4,
+                targets_per_call=20,
                 context_codepoints=240,
-                max_prompt_codepoints=8192,
+                max_prompt_codepoints=16384,
                 max_output_tokens=1536,
                 max_request_bytes=32768,
                 max_response_bytes=32768,
@@ -135,8 +135,11 @@ class AllowanceMathTests(unittest.TestCase):
     def test_selection_maximum_scales_with_targets_per_call(self) -> None:
         policy = rp.DEFAULT_POLICY
         self.assertEqual(policy.selection_maximum(0), 0)
-        self.assertEqual(policy.selection_maximum(1024), 4)
-        self.assertEqual(policy.selection_maximum(1025), 8)
+        self.assertEqual(policy.selection_maximum(1024), 20)
+        self.assertEqual(policy.selection_maximum(1025), 40)
+        # Default analysis gate (32,768 cp): B <= 32, so the default
+        # selection maximum is at most 640 (order 045-a, R1).
+        self.assertEqual(policy.selection_maximum(32768), 640)
         scaled = replace(policy, characters_per_call=100, targets_per_call=3)
         self.assertEqual(scaled.selection_maximum(250), 9)
 

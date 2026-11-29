@@ -1,4 +1,6 @@
-# SLAIF repair proxy - reviewer policy (order 040-a).
+# SLAIF repair proxy - reviewer policy (order 040-a; default
+# targets_per_call 20 and max_prompt_codepoints 16384 since order
+# 045-a - was 4 and 8192).
 #
 # This is the shipped adjacent default. Normal startup selection is
 # deterministic: the CONCEPT_CONFIG environment variable, when set;
@@ -37,7 +39,7 @@ characters_per_call = 1024
 # batched in consecutive groups of this many per fresh reviewer request
 # (each occurrence is batched at most once; no re-detection on edited
 # text). Sequential, at most one batch in flight, no retry.
-targets_per_call = 4
+targets_per_call = 20
 
 # Bounded original context serialized per target occurrence, in code
 # points, on each side of the target.
@@ -45,7 +47,7 @@ context_codepoints = 240
 
 # Maximum prompt size of one batch request in code points (instruction
 # plus serialized targets).
-max_prompt_codepoints = 8192
+max_prompt_codepoints = 16384
 
 # Bounded output of one batch request, in tokens.
 max_output_tokens = 1536

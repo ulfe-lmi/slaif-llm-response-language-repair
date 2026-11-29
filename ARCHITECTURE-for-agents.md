@@ -1,9 +1,9 @@
 # Compact architecture
 
 SHA-256:
-ARCHITECTURE 2.5 `eb09646c45055cf442c30b061967dbaa9e3e22989ad09b9d867bc5947daa4610`
+ARCHITECTURE 2.6 `0d2fcb5f2ed4e4ea13b0af1062301820bac10c66d58cfd1715c882c6888629ad`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
-Order044-a;history:root section18.7.
+Order045-a;history:root section18.8.
 oap/governance/MANIFEST.json.
 Ambiguity:stop affected work,ask strategy.
 
@@ -78,7 +78,7 @@ A>=2*max(C,1).CENSORED/UNAVAILABLE originals give no signal.PHRASE(0.45):maximal
 source-adjacent alarm runs;1unit word or 2-4units one exact slice,all<=128cp;
 otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order.
 N=completed eligible ORIGINAL code points,C=characters_per_call(1024),
-T=targets_per_call(4),B=ceil(N/C),empty0/default gate B<=32.Maximum only:no eligible
+T=targets_per_call(20),B=ceil(N/C),empty0/default gate B<=32.Maximum only:no eligible
 suspicion=zero calls,no empty batches.No hidden target cap;frozen detector unchanged.Nonpositive maximum returns none.
 ## Review and acceptance
 A-QUESTION-01. Preserve the question:
@@ -143,7 +143,7 @@ use actual content type;malformed passthrough bodies stay raw.Bypass SSE bounds 
 malformed/over-limit means one-way raw,pending bytes flushed once in order.Preserve all other
 fields,including IDs,usage,annotations/citations,reasoning and same-named user metadata.
 Metadata-only removal never sets changed/text-edit.
-A-LIMIT-01. Finite independent budgets;invalid defaults refuse pre-bind.Intake strict2,000,000B(413)/transparent256MiB(chunked allowed,absent Content-Length empty,bad framing400 REQUEST_FRAMING_INVALID);main hard capture8,000,000B.Main socket/body,response-header,setup,intake,delivery each30s(CONCEPT_TIMEOUT/HEADER_TIMEOUT/SETUP_TIMEOUT/REQUEST_TIMEOUT/DELIVERY_TIMEOUT);prefix writes cumulative active time,tail fresh anchor.Each review exchange fresh absolute timeout_seconds15s;CONCEPT_REVIEWER_TIMEOUT overrides file,equally pre-bind validated.Admission1 active+16 waiting/2s wait503;analysis32768cp/131072UTF-8B.Review defaults:T4/context240cp per side/prompt8192cp/output1536tokens/request+response32768B(positive int<=4294967295,parent AND owned child/IPC framing/reads).Fixed:target/replacement<=128cp,replacement<=8words,proposalJSON<=8192cp.Pandoc input<=1,000,000B/output<=32,000,000B/10s/finite nodes.No overall request deadline;independent phase clocks,budget increase enables no retry.<=B fresh sequential isolated batches,one in flight;default summed B*timeout<=480s is waiting budget,not total latency.
+A-LIMIT-01. Finite independent budgets;invalid defaults refuse pre-bind.Intake strict2,000,000B(413)/transparent256MiB(chunked allowed,absent Content-Length empty,bad framing400 REQUEST_FRAMING_INVALID);main hard capture8,000,000B.Main socket/body,response-header,setup,intake,delivery each30s(CONCEPT_TIMEOUT/HEADER_TIMEOUT/SETUP_TIMEOUT/REQUEST_TIMEOUT/DELIVERY_TIMEOUT);prefix writes cumulative active time,tail fresh anchor.Each review exchange fresh absolute timeout_seconds15s;CONCEPT_REVIEWER_TIMEOUT overrides file,equally pre-bind validated.Admission1 active+16 waiting/2s wait503;analysis32768cp/131072UTF-8B.Review defaults:T20/context240cp per side/prompt16384cp/output1536tokens/request+response32768B(positive int<=4294967295,parent AND owned child/IPC framing/reads).Fixed:target/replacement<=128cp,replacement<=8words,proposalJSON<=8192cp.Pandoc input<=1,000,000B/output<=32,000,000B/10s/finite nodes.No overall request deadline;independent phase clocks,budget increase enables no retry.<=B fresh sequential isolated batches,one in flight;default summed B*timeout<=480s is waiting budget,not total latency.
 A-CONFIG-01. Before listener/model/corpus:load once one immutable nine-field [review] policy
 from CONCEPT_CONFIG when set,else ONLY adjacent repair-proxy.toml;no search/hot
 reload.Missing/unreadable/malformed/invalid-UTF8,unknown section/key,wrong type

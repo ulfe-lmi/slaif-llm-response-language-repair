@@ -72,7 +72,7 @@ semantics.
   policy (default reviewer thinking effort `low`; see
   [INSTALL.md — Review policy configuration](../INSTALL.md#review-policy-configuration)).
   The default allowance is ceil(N / 1,024) calls for N code points of the
-  completed original answer, with up to four targets per call. Empty
+  completed original answer, with up to twenty targets per call. Empty
   batches are never sent. Defined logprobs are removed unconditionally
   before any eligibility decision, and main-generation usage and review
   usage are accounted separately; neither is an inference bill for the

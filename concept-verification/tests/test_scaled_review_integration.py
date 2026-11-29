@@ -47,6 +47,7 @@ import threading
 import time
 import unittest
 import subprocess
+from dataclasses import replace
 from unittest import mock
 from pathlib import Path
 from typing import Callable
@@ -56,6 +57,7 @@ sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
+import review_policy  # noqa: E402
 from qwen_client import ResponsesReviewer, _REVIEW_WORKER_PATH  # noqa: E402
 from tests.test_responses_contract import _json_completed  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
@@ -84,6 +86,12 @@ _TARGET = "presenetliv"
 # context_codepoints); used to verify the exact original-occurrence
 # mapping of every wire target.
 _CONTEXT_WINDOW = 240
+
+# Order 045-a: the shipped default is targets_per_call=20.  The
+# intended four-target / multi-batch regressions below pin the EXPLICIT
+# old policy value (an existing configured file containing 4 remains 4
+# until the operator edits and restarts), never the changed default.
+_OLD_FOUR_TARGET_POLICY = replace(review_policy.DEFAULT_POLICY, targets_per_call=4)
 
 
 def _long_answer(occurrences: int = 6) -> str:
@@ -960,7 +968,9 @@ class ScaledReviewFirstCheckpointTests(_ScaledHarnessCase):
         with unique response-local ids and exact original-occurrence
         mapping.  The old runtime reviews at most four sites in one
         call: its failure here is the actual missing-scaled-behavior
-        baseline."""
+        baseline.  Order 045-a: this intended four-target/two-batch
+        regression is pinned to the explicit old 4-target policy (the
+        shipped default is now 20)."""
         answer = _long_answer()
         spans = _target_spans(answer)
         self.assertEqual(len(spans), 6)
@@ -969,7 +979,9 @@ class ScaledReviewFirstCheckpointTests(_ScaledHarnessCase):
         # default allowance is B = 2.
         self.assertGreater(len(answer), 1024)
         self.assertLessEqual(len(answer), 2048)
-        harness = _Harness(answer, self.records, self.observed)
+        harness = _Harness(
+            answer, self.records, self.observed, policy=_OLD_FOUR_TARGET_POLICY
+        )
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
@@ -1073,6 +1085,9 @@ class CallBudgetBoundaryTests(_ScaledHarnessCase):
     every site is repaired.  On the old runtime the N >= 1025 cases
     are EXPECTED TO FAIL at the actual missing scaled behavior (four
     of five sites reviewed in one call, one site left unreviewed).
+    Order 045-a: this intended four-target boundary matrix is pinned
+    to the explicit old 4-target policy (the shipped default is now
+    20; the length-scaled B boundary itself is unchanged).
     """
 
     def test_call_budget_boundaries_at_default_characters_per_call(self) -> None:
@@ -1089,7 +1104,10 @@ class CallBudgetBoundaryTests(_ScaledHarnessCase):
                     if selected == _BOUNDARY_OCCURRENCES
                     else _repaired_first_n(answer, selected)
                 )
-                harness = _Harness(answer, self.records, self.observed)
+                harness = _Harness(
+                    answer, self.records, self.observed,
+                    policy=_OLD_FOUR_TARGET_POLICY,
+                )
                 self.harness = harness
                 try:
                     status, _headers, body = harness.exchange()
@@ -1106,7 +1124,7 @@ class CallBudgetBoundaryTests(_ScaledHarnessCase):
                         "actual dispatch count must equal the bounded batches",
                     )
                     # Every dispatched batch stays within the four
-                    # targets-per-call default.
+                    # targets-per-call explicit old policy value.
                     for record in harness.reviewer.requests:
                         request_body = json.loads(record["body"].decode("utf-8"))
                         self.assertLessEqual(
@@ -1140,6 +1158,9 @@ class BatchFailureMatrixTests(_ScaledHarnessCase):
     actual missing multi-batch behavior: the second call never exists,
     so the fault never triggers and a four-of-nine partial repair is
     delivered instead of the completed original.
+    Order 045-a: this intended multi-batch failure matrix is pinned
+    to the explicit old 4-target policy (the shipped default is now
+    20, which would place all nine sites in one batch).
     """
 
     def _run_failure_case(
@@ -1161,6 +1182,7 @@ class BatchFailureMatrixTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             review_timeout=review_timeout,
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         if fault is not None:
@@ -1224,6 +1246,9 @@ class UsageAggregationTests(_ScaledHarnessCase):
     start with cleared request-local state.  On the old runtime the
     two-batch cases are EXPECTED TO FAIL at the actual missing scaled
     behavior (one attempted call, one result's usage).
+    Order 045-a: these intended two-batch usage cases are pinned to
+    the explicit old 4-target policy (the shipped default is now 20,
+    which would place all six sites in one batch).
     """
 
     _U1 = {"input_tokens": 11, "output_tokens": 17, "total_tokens": 28}
@@ -1243,6 +1268,7 @@ class UsageAggregationTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             review_usage=[dict(self._U1), dict(self._U2)],
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         status, _headers, body = harness.exchange()
@@ -1266,6 +1292,7 @@ class UsageAggregationTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             review_usage=[dict(self._U1), None],
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         status, _headers, body = harness.exchange()
@@ -1289,6 +1316,7 @@ class UsageAggregationTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             review_usage=[None, dict(self._U2)],
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         status, _headers, body = harness.exchange()
@@ -1309,6 +1337,7 @@ class UsageAggregationTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             review_usage=[dict(self._U1), dict(self._U2)],
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         status, _headers, body = harness.exchange()
@@ -1346,6 +1375,9 @@ class MultibyteLengthBoundaryTests(_ScaledHarnessCase):
     1025-code-point case is EXPECTED TO FAIL at the actual missing
     scaled behavior; the 1024-code-point case is the identical
     old/new boundary control.
+    Order 045-a: this intended four-target code-point-boundary pair
+    is pinned to the explicit old 4-target policy (the shipped
+    default is now 20; the code-point B axis is unchanged).
     """
 
     def _run_case(self, target_len: int, budget: int) -> None:
@@ -1364,6 +1396,7 @@ class MultibyteLengthBoundaryTests(_ScaledHarnessCase):
             self.records,
             self.observed,
             corpus_factory=_build_multibyte_corpus,
+            policy=_OLD_FOUR_TARGET_POLICY,
         )
         self.harness = harness
         status, _headers, body = harness.exchange()
@@ -1696,6 +1729,11 @@ class CancellationMatrixTests(_ScaledHarnessCase):
     not an absolute-emptiness scan: an unrelated pre-existing
     control child must remain live and untouched, and a deliberately
     unreaped owned child (negative control) must still be detected.
+    Order 045-a: the between-calls and during-second-call cases
+    require a GENUINE second batch, so they are pinned to the
+    explicit old 4-target policy (the shipped default is now 20,
+    which places all six fixture sites in one batch); the
+    before-any-call case keeps the actual default.
     """
 
     def _fin_exchange(self, harness: _Harness, ready: Callable[[], bool]) -> dict:
@@ -1863,6 +1901,7 @@ class CancellationMatrixTests(_ScaledHarnessCase):
                 self.records,
                 self.observed,
                 review_usage=[dict(UsageAggregationTests._U1), dict(UsageAggregationTests._U2)],
+                policy=_OLD_FOUR_TARGET_POLICY,
             )
             self.harness = harness
             real_reviewer = ResponsesReviewer(
@@ -1942,6 +1981,7 @@ class CancellationMatrixTests(_ScaledHarnessCase):
                 self.records,
                 self.observed,
                 review_usage=[dict(UsageAggregationTests._U1), dict(UsageAggregationTests._U2)],
+                policy=_OLD_FOUR_TARGET_POLICY,
             )
             self.harness = harness
             # The second call's connection is never answered: the
@@ -2154,29 +2194,34 @@ class CancellationMatrixTests(_ScaledHarnessCase):
 
 
 class MultiBatchSuccessTests(_ScaledHarnessCase):
-    """Successful multi-batch repair at the default policy: the old
+    """Successful multi-batch repair at the explicit old four-target
+    policy (order 045-a: the shipped default is now 20, which would
+    place all nine sites in ONE batch, so the intended multi-batch
+    success regression keeps the explicit 4-target value): the old
     independent eight-target ceiling must not clip production
     selection - nine eligible sites (B = 3 at 2049 code points) are
     actually reviewed in three sequential calls (4+4+1), every site
     is CPU-approved and repaired, and the response-local occurrence
-    ids are globally unique across the batches.  On the old runtime
-    this case is EXPECTED TO FAIL at the actual missing scaled
-    behavior (four of nine sites, one call).
+    ids are globally unique across the batches.  On the pre-040
+    runtime this case is EXPECTED TO FAIL at the actual missing
+    scaled behavior (four of nine sites, one call).
     """
 
-    def test_nine_sites_default_policy_three_calls_all_repaired(self) -> None:
+    def test_nine_sites_explicit_four_policy_three_calls_all_repaired(self) -> None:
         answer = _padded_answer(_FAILURE_OCCURRENCES, _FAILURE_LENGTH)
         self.assertEqual(len(answer), 2049)
         spans = _target_spans(answer)
         self.assertEqual(len(spans), 9)
-        harness = _Harness(answer, self.records, self.observed)
+        harness = _Harness(
+            answer, self.records, self.observed, policy=_OLD_FOUR_TARGET_POLICY
+        )
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
         self.assertEqual(self._answer_text(body), _expected_repaired(answer))
         self.assertEqual(self._answer_text(body).count(_TARGET), 0)
         # Three sequential fresh batches for nine targets at the
-        # default four-per-call.
+        # explicit four-per-call policy.
         self.assertTrue(harness.reviewer.wait_calls(3))
         self.assertEqual(len(harness.reviewer.requests), 3)
         # Nine actual approved edits (>= 8): the old independent
@@ -2193,7 +2238,7 @@ class MultiBatchSuccessTests(_ScaledHarnessCase):
             targets = harness.reviewer.parse_targets(request_body)
             self.assertEqual(
                 len(targets), (4, 4, 1)[batch_index],
-                "consecutive default batches of four targets per call",
+                "consecutive explicit four-target batches per call",
             )
             for target in targets:
                 target_id = str(target["id"])
@@ -2216,6 +2261,286 @@ class MultiBatchSuccessTests(_ScaledHarnessCase):
         self.assertEqual(
             self.records,
             [{"review_calls": 3, "reviewer_usage": "unknown"}],
+        )
+
+
+class TwentyTargetDefaultTests(_ScaledHarnessCase):
+    """Order 045-a: the ACTUAL shipped/omitted defaults are
+    targets_per_call=20 and max_prompt_codepoints=16384.  These
+    cases pass NO explicit policy (each real constructor keeps its
+    own default) and run the real chain end to end: a sub-1,024
+    code-point original with 20 eligible suspicious occurrences is
+    sent as exactly 20 unique original targets in ONE wire request,
+    including occurrences after the first four, with a valid bounded
+    response and at least one independently accepted exact edit
+    beyond the first four.  On the old default 4 the positive cases
+    fail at actual selection (four targets, not twenty), which is
+    the ordered old-default evidence.  Synthetic fixtures only; no
+    live linguistic-quality claim.
+    """
+
+    _UNIT = "To je presenetliv zapisano."
+
+    def _adjacent_units(self, occurrences: int) -> str:
+        text = " ".join([self._UNIT] * occurrences)
+        self.assertLess(len(text), 1024)
+        self.assertEqual(text.count(_TARGET), occurrences)
+        return text
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.policy_temp = tempfile.TemporaryDirectory()
+        self.policy_dir = Path(self.policy_temp.name)
+
+    def tearDown(self) -> None:
+        if self.harness is not None:
+            self.harness.close()
+        self.policy_temp.cleanup()
+
+    def test_twenty_targets_one_call_default_positive(self) -> None:
+        answer = self._adjacent_units(20)
+        spans = _target_spans(answer)
+        self.assertEqual(len(spans), 20)
+        harness = _Harness(answer, self.records, self.observed)
+        self.harness = harness
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        # Every eligible site is independently accepted and repaired,
+        # including beyond the first four: exact whole-text equality.
+        repaired = self._answer_text(body)
+        self.assertEqual(repaired, _expected_repaired(answer))
+        self.assertEqual(repaired.count(_TARGET), 0)
+        # ONE fresh wire request carries ALL 20 unique original
+        # targets, with the unchanged wire contract.
+        self.assertTrue(harness.reviewer.wait_calls(1))
+        self.assertEqual(len(harness.reviewer.requests), 1)
+        record = harness.reviewer.requests[0]
+        request_body = json.loads(record["body"].decode("utf-8"))
+        self.assertIs(request_body["stream"], False)
+        self.assertIs(request_body["store"], False)
+        self.assertEqual(request_body.get("reasoning"), {"effort": "low"})
+        self.assertEqual(request_body["max_output_tokens"], 1536)
+        # Substantial 240-cp context for 20 targets: the ACTUAL
+        # prompt exceeds the old 8,192 default but fits the new
+        # 16,384 default, and the request stays within the 32,768
+        # byte cap.
+        prompt = str(request_body["input"][0]["content"][0]["text"])
+        self.assertGreater(len(prompt), 8192)
+        self.assertLessEqual(len(prompt), 16384)
+        self.assertLessEqual(len(record["body"]), 32768)
+        targets = harness.reviewer.parse_targets(request_body)
+        self.assertEqual(len(targets), 20)
+        batch_ids = [str(target["id"]) for target in targets]
+        self.assertEqual(len(set(batch_ids)), 20)
+        expected = list(spans)
+        for target in targets:
+            start, end = expected.pop(0)
+            self.assertEqual(
+                target["target"], answer[start:end],
+                "target text does not match the exact original slice",
+            )
+            window = _CONTEXT_WINDOW
+            self.assertEqual(
+                target["before_target"], answer[max(0, start - window):start]
+            )
+            self.assertEqual(
+                target["after_target"], answer[end:min(len(answer), end + window)]
+            )
+            self.assertIs(target["truncated_before"], start > window)
+            self.assertIs(target["truncated_after"], end + window < len(answer))
+        self.assertEqual(expected, [])
+        # The fake reviewer's ACTUAL response stays within the
+        # existing fixed proposal-JSON and transport response bounds
+        # and is a valid bounded JSON object for all 20 ids.
+        sent = harness.reviewer.sent_payloads[0]
+        self.assertLessEqual(len(sent), 32768)
+        inner_text = _envelope_inner_text(json.loads(sent.decode("utf-8")))
+        self.assertLessEqual(len(inner_text), _FIXED_PROPOSAL_JSON_CODEPOINTS)
+        inner = json.loads(inner_text)
+        self.assertEqual(len(inner["proposals"]), 20)
+        # The automatic final metadata carries the exact original and
+        # the 20 final applied edits, including beyond the first four.
+        envelope = json.loads(body.decode("utf-8"))
+        details = envelope["llm_language_repair"]
+        self.assertEqual(details["original_text"], answer)
+        edits = details["edits"]
+        self.assertEqual(len(edits), 20)
+        self.assertEqual(
+            {(item["original_start"], item["original_end"]) for item in edits},
+            {(start, end) for start, end in spans},
+        )
+        self.assertEqual(
+            self.records,
+            [{"review_calls": 1, "reviewer_usage": "unknown"}],
+        )
+
+    def test_twenty_one_suspicious_selects_exactly_twenty(self) -> None:
+        answer = self._adjacent_units(21)
+        harness = _Harness(answer, self.records, self.observed)
+        self.harness = harness
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        # B = 1 at the sub-1,024-code-point gate: the default
+        # selection maximum is exactly 20, so the 21st occurrence
+        # stays untouched while the first 20 are repaired.
+        self.assertEqual(self._answer_text(body), _repaired_first_n(answer, 20))
+        self.assertTrue(harness.reviewer.wait_calls(1))
+        self.assertEqual(len(harness.reviewer.requests), 1)
+        first_body = json.loads(harness.reviewer.requests[0]["body"].decode("utf-8"))
+        targets = harness.reviewer.parse_targets(first_body)
+        self.assertEqual(len(targets), 20)
+        self.assertEqual(
+            self.records,
+            [{"review_calls": 1, "reviewer_usage": "unknown"}],
+        )
+
+    def test_b_scaling_1024_1025_at_default_twenty(self) -> None:
+        # The length-scaled allowance B = ceil(N/1024) is unchanged:
+        # N = 1024 keeps B = 1 (cap 20: the 21st occurrence stays
+        # untouched); N = 1025 raises B to 2 (cap 40: all 21
+        # selected, reviewed in two sequential batches of 20+1 and
+        # every site repaired).
+        for length in (1024, 1025):
+            with self.subTest(length=length):
+                answer = _padded_answer(21, length)
+                self.assertEqual(len(answer), length)
+                self.assertEqual(len(_target_spans(answer)), 21)
+                budget = (length + 1023) // 1024  # ceil(N/1024): 1 and 2
+                selected = min(21, budget * 20)
+                expected_text = (
+                    _expected_repaired(answer)
+                    if selected == 21
+                    else _repaired_first_n(answer, selected)
+                )
+                harness = _Harness(answer, self.records, self.observed)
+                self.harness = harness
+                try:
+                    status, _headers, body = harness.exchange()
+                    self.assertEqual(status, 200)
+                    self.assertEqual(
+                        self._answer_text(body),
+                        expected_text,
+                        "B-scaled selection/repair mismatch at the default 20",
+                    )
+                    expected_calls = (selected + 19) // 20
+                    self.assertTrue(harness.reviewer.wait_calls(expected_calls))
+                    self.assertEqual(
+                        len(harness.reviewer.requests),
+                        expected_calls,
+                        "actual dispatch count must equal the bounded batches",
+                    )
+                    # Every dispatched batch stays within the
+                    # twenty targets-per-call default.
+                    for record in harness.reviewer.requests:
+                        request_body = json.loads(record["body"].decode("utf-8"))
+                        self.assertLessEqual(
+                            len(harness.reviewer.parse_targets(request_body)), 20
+                        )
+                finally:
+                    harness.close()
+        self.harness = None
+
+    def test_explicit_toml_four_retains_four_until_edit_and_restart(self) -> None:
+        # Order 045-a R1/R3: an explicit operator TOML file with
+        # targets_per_call = 4 remains 4 until the operator edits the
+        # file AND restarts.  The SAME started instance must keep
+        # sending 4 after the selected file is rewritten to 20 (no
+        # hot reload), while a fresh load of the edited file selects
+        # 20 for a NEW instance.  The intended 21-site fixture and
+        # the normal harness are reused from this class.
+        loader = _load_candidate_loader()
+        path = _write_toml(
+            Path(self.policy_dir),
+            "explicit-four.toml",
+            "[review]\ntargets_per_call = 4\n",
+        )
+        policy = loader.load_review_policy(path)
+        self.assertEqual(policy.targets_per_call, 4)
+        answer = self._adjacent_units(21)
+        harness = _Harness(answer, self.records, self.observed, policy=policy)
+        self.harness = harness
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        # Four of the 21 occurrences are reviewed, the rest untouched.
+        self.assertEqual(self._answer_text(body), _repaired_first_n(answer, 4))
+        self.assertTrue(harness.reviewer.wait_calls(1))
+        self.assertEqual(len(harness.reviewer.requests), 1)
+        first_body = json.loads(harness.reviewer.requests[0]["body"].decode("utf-8"))
+        self.assertEqual(len(harness.reviewer.parse_targets(first_body)), 4)
+        self.assertEqual(
+            self.records,
+            [{"review_calls": 1, "reviewer_usage": "unknown"}],
+        )
+        # The SAME started instance is immutable across config edits:
+        # rewrite the selected file to 20 while the instance exists;
+        # the next exchange of the SAME instance must still send 4
+        # (no hot reload), while a fresh load of the edited file
+        # selects 20 for a NEW instance.
+        path.write_text("[review]\ntargets_per_call = 20\n", encoding="utf-8")
+        self.assertEqual(loader.load_review_policy(path).targets_per_call, 20)
+        self.assertEqual(policy.targets_per_call, 4)
+        harness.set_answer(answer)
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        self.assertEqual(self._answer_text(body), _repaired_first_n(answer, 4))
+        self.assertEqual(len(harness.reviewer.requests), 1)
+        second_body = json.loads(
+            harness.reviewer.requests[0]["body"].decode("utf-8")
+        )
+        self.assertEqual(len(harness.reviewer.parse_targets(second_body)), 4)
+        self.assertEqual(
+            self.records,
+            [
+                {"review_calls": 1, "reviewer_usage": "unknown"},
+                {"review_calls": 1, "reviewer_usage": "unknown"},
+            ],
+        )
+        # A fresh load / NEW instance sends 20 for the same answer:
+        # B = 1 at the sub-1,024-code-point gate, so 20 of the 21
+        # occurrences are selected and the 21st stays untouched.
+        harness.close()
+        fresh_policy = loader.load_review_policy(path)
+        self.assertEqual(fresh_policy.targets_per_call, 20)
+        fresh_harness = _Harness(
+            answer, self.records, self.observed, policy=fresh_policy
+        )
+        self.harness = fresh_harness
+        status, _headers, body = fresh_harness.exchange()
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self._answer_text(body), _repaired_first_n(answer, 20)
+        )
+        self.assertEqual(len(fresh_harness.reviewer.requests), 1)
+        fresh_body = json.loads(
+            fresh_harness.reviewer.requests[0]["body"].decode("utf-8")
+        )
+        self.assertEqual(len(fresh_harness.reviewer.parse_targets(fresh_body)), 20)
+
+    def test_explicit_lower_prompt_cap_fails_closed_zero_dispatch(self) -> None:
+        answer = self._adjacent_units(20)
+        loader = _load_candidate_loader()
+        path = _write_toml(
+            Path(self.policy_dir),
+            "lower-prompt.toml",
+            "[review]\nmax_prompt_codepoints = 8192\n",
+        )
+        policy = loader.load_review_policy(path)
+        self.assertEqual(policy.max_prompt_codepoints, 8192)
+        self.assertEqual(policy.targets_per_call, 20)
+        harness = _Harness(answer, self.records, self.observed, policy=policy)
+        self.harness = harness
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        # The same 20-target prompt exceeds the explicit lower
+        # 8,192-cp cap: the batch fails closed BEFORE dispatch -
+        # zero calls, completed original delivered with the
+        # automatic zero-edit metadata, no silent trimming or
+        # increased calls.
+        _assert_zero_edit_envelope(self, body, answer, harness.source)
+        self.assertEqual(len(harness.reviewer.requests), 0)
+        self.assertEqual(
+            self.records,
+            [{"review_calls": 0, "reviewer_usage": "unknown"}],
         )
 
 
@@ -2491,8 +2816,11 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         # not actually valid (for example ids the batch does not
         # carry) would fail under BOTH bounds and could not prove
         # the transport bound.
+        # Order 045-a: the intended second-batch shape is pinned to
+        # the explicit old 4-target policy in BOTH pair files (the
+        # shipped default is now 20: six fixture sites in one batch).
         small_policy, _path = self._load_policy(
-            "[review]\nmax_response_bytes = 16384\n"
+            "[review]\ntargets_per_call = 4\nmax_response_bytes = 16384\n"
         )
         self.assertEqual(small_policy.max_response_bytes, 16384)
         answer = _long_answer()
@@ -2554,7 +2882,7 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         # PAIR: the IDENTICAL captured bytes under the larger bound
         # must be accepted and fully applied.
         large_policy, _path = self._load_policy(
-            "[review]\nmax_response_bytes = 65536\n"
+            "[review]\ntargets_per_call = 4\nmax_response_bytes = 65536\n"
         )
         self.assertEqual(large_policy.max_response_bytes, 65536)
         harness = _Harness(answer, self.records, self.observed, policy=large_policy)
@@ -2591,7 +2919,12 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         # constant, is what is enforced.  The inner proposal JSON
         # stays far below the fixed 8192-code-point parser bound,
         # which is unchanged.
-        policy, _path = self._load_policy("[review]\nmax_response_bytes = 65536\n")
+        # Order 045-a: the intended second-batch shape is pinned to
+        # the explicit old 4-target policy (the shipped default is
+        # now 20: six fixture sites in one batch).
+        policy, _path = self._load_policy(
+            "[review]\ntargets_per_call = 4\nmax_response_bytes = 65536\n"
+        )
         self.assertEqual(policy.max_response_bytes, 65536)
         answer = _long_answer()
         harness = _Harness(answer, self.records, self.observed, policy=policy)
@@ -2636,7 +2969,12 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
         # whose INNER JSON is exactly 8193 code points must still
         # fail that batch - completed original, two attempted calls,
         # unknown usage.
-        policy, _path = self._load_policy("[review]\nmax_response_bytes = 65536\n")
+        # Order 045-a: the intended second-batch shape is pinned to
+        # the explicit old 4-target policy (the shipped default is
+        # now 20: six fixture sites in one batch).
+        policy, _path = self._load_policy(
+            "[review]\ntargets_per_call = 4\nmax_response_bytes = 65536\n"
+        )
         self.assertEqual(policy.max_response_bytes, 65536)
         answer = _long_answer()
         harness = _Harness(answer, self.records, self.observed, policy=policy)
@@ -2799,9 +3137,9 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
             if saved is not None:
                 os.environ["CONCEPT_CONFIG"] = saved
         self.assertEqual(policy.characters_per_call, 1024)
-        self.assertEqual(policy.targets_per_call, 4)
+        self.assertEqual(policy.targets_per_call, 20)
         self.assertEqual(policy.context_codepoints, 240)
-        self.assertEqual(policy.max_prompt_codepoints, 8192)
+        self.assertEqual(policy.max_prompt_codepoints, 16384)
         self.assertEqual(policy.max_output_tokens, 1536)
         self.assertEqual(policy.max_request_bytes, 32768)
         self.assertEqual(policy.max_response_bytes, 32768)
