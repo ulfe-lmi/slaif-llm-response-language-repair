@@ -71,11 +71,15 @@ REASONING_EFFORTS: tuple[str, ...] = (
 MAX_TRANSPORT_CAP = 0xFFFF_FFFF
 
 #: Documented defaults - the shipped adjacent file carries exactly these
-#: values; absent keys in the selected file take them.
+#: values; absent keys in the selected file take them.  Order 045-a:
+#: targets_per_call defaults to 20 (was 4) and max_prompt_codepoints to
+#: 16384 (was 8192) so a normal 20-target context fits the default
+#: prompt bound; every other default and all fixed safety bounds are
+#: unchanged.
 DEFAULT_CHARACTERS_PER_CALL = 1024
-DEFAULT_TARGETS_PER_CALL = 4
+DEFAULT_TARGETS_PER_CALL = 20
 DEFAULT_CONTEXT_CODEPOINTS = 240
-DEFAULT_MAX_PROMPT_CODEPOINTS = 8192
+DEFAULT_MAX_PROMPT_CODEPOINTS = 16384
 DEFAULT_MAX_OUTPUT_TOKENS = 1536
 DEFAULT_MAX_REQUEST_BYTES = 32_768
 DEFAULT_MAX_RESPONSE_BYTES = 32_768

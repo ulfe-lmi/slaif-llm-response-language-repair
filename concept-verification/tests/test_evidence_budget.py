@@ -814,7 +814,7 @@ class EngineEarlyLateTests(unittest.TestCase):
         # other assertion, payload, query and failure expectation is
         # unchanged.
         self.policy = dataclasses.replace(
-            DEFAULT_POLICY, characters_per_call=100_000
+            DEFAULT_POLICY, characters_per_call=100_000, targets_per_call=4
         )
         self.engine = proxy.RepairEngine(
             self.db, self.reviewer, pandoc=_real_spec(), policy=self.policy
@@ -1046,7 +1046,7 @@ class ProxyRoundTripTests(unittest.TestCase):
         # scalability run; every other assertion, payload and failure
         # expectation is unchanged.
         self.policy = dataclasses.replace(
-            DEFAULT_POLICY, characters_per_call=100_000
+            DEFAULT_POLICY, characters_per_call=100_000, targets_per_call=4
         )
         self.harness = _Harness(usage_observer=self._observe, policy=self.policy)
         self.records: list[dict[str, object]] = []

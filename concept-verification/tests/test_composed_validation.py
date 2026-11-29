@@ -644,7 +644,10 @@ class ComposedEngineTests(unittest.TestCase):
         self.assertEqual(repaired, "to wone wtwo wthree wfour je")
         self.assertEqual(events, ["ACCEPTED", "ACCEPTED"])
         self.assertEqual(reviewer.calls, 1)
-        self.assertEqual(detect_calls, [("local-context", 4)])
+        # Selection maximum B*T at B=1 with the current default
+        # targets_per_call=20 (order 045-b): this records the
+        # detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 20)])
         [detail] = details
         self.assertEqual(detail["replacements"], [])
         self._assert_all(detail, COMPOSED_REJECTED)
@@ -821,7 +824,10 @@ class MappingBoundaryTests(unittest.TestCase):
             engine.begin_request()
             repaired = engine.repair("to wone wtwo wthree wfour je")
         self.assertEqual(repaired, "to wone wtwo wthree wfour je")
-        self.assertEqual(detect_calls, [("local-context", 4)])
+        # Selection maximum B*T at B=1 with the current default
+        # targets_per_call=20 (order 045-b): this records the
+        # detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 20)])
         [corpus] = captured
         # The exact sequence of every ngram query actually executed:
         # the detector's per-token evidence (14), the two individual

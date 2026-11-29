@@ -286,12 +286,29 @@ the fixed safety constraints are never changed. The selected file must
 contain the `[review]` table; omitted known fields take the documented
 defaults:
 
+Existing configured files that pinned an older value keep it for the
+running instance and for every later startup of the same file (only
+omitted fields inherit the documented defaults, and there is no hot
+reload). To move an older explicit configuration to the current
+defaults, edit both `targets_per_call = 4` to `targets_per_call = 20`
+and `max_prompt_codepoints = 8192` to
+`max_prompt_codepoints = 16384` in the selected `[review]` table,
+preserve every other custom setting, and restart the repair proxy: a
+full copied config pins both values, so changing only the target
+limit may leave larger batches blocked by the older prompt cap. An
+explicit smaller configured limit (for example the old 8,192 prompt
+cap) remains honored and fails closed: an oversized prompt is not
+sent, later review stops, and the completed original is returned,
+with any earlier actual calls retained in the request-local ledger.
+Twenty targets per call is a maximum, not a guarantee of corrections
+or that every payload fits all configured bounds.
+
 | Field | Unit | Default | Meaning |
 | --- | --- | ---: | --- |
 | `characters_per_call` | code points | 1024 | One reviewer call is permitted per this many code points of the ORIGINAL completed answer: `B = ceil(N / characters_per_call)`. |
-| `targets_per_call` | count | 4 | Targets per batch; selection is capped at `B × targets_per_call`. |
+| `targets_per_call` | count | 20 | Targets per batch; selection is capped at `B × targets_per_call`. |
 | `context_codepoints` | code points | 240 | Bounded original context serialized on each side of a target. |
-| `max_prompt_codepoints` | code points | 8192 | Maximum prompt of one batch request. |
+| `max_prompt_codepoints` | code points | 16384 | Maximum prompt of one batch request. |
 | `max_output_tokens` | tokens | 1536 | Bounded output of one batch request. |
 | `max_request_bytes` | bytes | 32768 | One batch request body; also bounds the owned transport framing. |
 | `max_response_bytes` | bytes | 32768 | One batch response payload; also bounds the owned transport read limit. |
@@ -308,14 +325,14 @@ and the completed original is delivered.
   suspicion means zero calls, and empty batches are never sent. The
   existing analysis gate (32,768 code points / 131,072 UTF-8 bytes) still
   bypasses over-limit answers entirely, so at the defaults `B` is at most
-  32 (at most 128 targets, and at most 480 s of summed per-call review
+  32 (at most 640 targets, and at most 480 s of summed per-call review
   waiting budget). That sum is a per-call waiting budget, not total observed
   latency and not a guaranteed number of corrections: main generation, CPU
   work, delivery and governed cleanup have their own separate budgets, and
   no overall request deadline is implied.
 - **Short answer.** 2,000 code points, defaults: `B = ceil(2000/1024) = 2`
-  calls are permitted, up to 8 targets.
-- **Long answer.** 30,000 code points, defaults: `B = 30`, up to 120
+  calls are permitted, up to 40 targets.
+- **Long answer.** 30,000 code points, defaults: `B = 30`, up to 600
   targets in 30 sequential isolated batches.
 - **Fixed structural limits.** The proposal JSON bound (8,192 code points),
   the 128 code-point target/replacement bound, the 8 replacement-word bound

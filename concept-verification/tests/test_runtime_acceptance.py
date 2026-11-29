@@ -1125,7 +1125,10 @@ class PhraseConsumerTests(_AcceptCaseBase):
         ):
             engine.begin_request()
             repaired = engine.repair(text)
-        self.assertEqual(detect_calls, [("local-context", 4)])
+        # Selection maximum B*T at B=1 with the current default
+        # targets_per_call=20 (order 045-b): this records the
+        # detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 20)])
         self.assertEqual(len(captured), 1)
         [corpus] = captured
         [mark] = corpus.marks

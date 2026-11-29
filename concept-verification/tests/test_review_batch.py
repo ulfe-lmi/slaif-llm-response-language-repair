@@ -69,6 +69,10 @@ from pandoc_protection import PandocSpec  # noqa: E402
 from protected import Interval  # noqa: E402
 from proxy import RepairEngine, transform_sse  # noqa: E402
 from qwen_client import ResponsesReviewer, ReviewerError  # noqa: E402
+from review_policy import (  # noqa: E402
+    DEFAULT_MAX_PROMPT_CODEPOINTS,
+    DEFAULT_POLICY,
+)
 
 from corpus import Corpus  # noqa: E402
 
@@ -208,7 +212,12 @@ class PrepareTargetsTests(unittest.TestCase):
         text = ", ".join(f"To je {word} zapisano" for _ in range(REVIEW_BATCH_MAX_ITEMS + 1)) + "."
         occurrences = _occurrences(text, word)
         self.assertEqual(len(occurrences), REVIEW_BATCH_MAX_ITEMS + 1)
-        self.assertIsNone(prepare_targets(text, occurrences, ()))
+        # The intended cap regression keeps the EXPLICIT old 4-target
+        # policy (order 045-a: the default is 20, which admits these
+        # five occurrences in one batch).
+        old_four = replace(DEFAULT_POLICY, targets_per_call=4)
+        self.assertIsNone(prepare_targets(text, occurrences, (), old_four))
+        self.assertIsNotNone(prepare_targets(text, occurrences, ()))
 
     def test_grapheme_sensitive_target_rejected(self) -> None:
         text = "To je presenetli\u034fv zapisano."
@@ -242,7 +251,9 @@ class BuildPromptTests(unittest.TestCase):
         self.assertEqual(payload["targets"][1]["target"], "presenetliv")
 
     def test_prompt_oversize_returns_none(self) -> None:
-        big = BatchTarget("t0", "x" * 10_000, "y", "", True, False)
+        big = BatchTarget(
+            "t0", "x" * (DEFAULT_MAX_PROMPT_CODEPOINTS + 2048), "y", "", True, False
+        )
         self.assertIsNone(build_prompt((big,)))
 
     def test_request_body_exact_shape(self) -> None:
@@ -577,7 +588,16 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
     def test_prompt_oversize_fails_before_dispatch(self) -> None:
-        oversized = (BatchTarget("t0", "x" * 10_000, "y", "", True, False),)
+        oversized = (
+            BatchTarget(
+                "t0",
+                "x" * (DEFAULT_MAX_PROMPT_CODEPOINTS + 2048),
+                "y",
+                "",
+                True,
+                False,
+            ),
+        )
         with self.assertRaises(ReviewerError) as ctx:
             self.reviewer.review_batch(TEXT, oversized)
         self.assertEqual(ctx.exception.reason, REASON_PROMPT_OVERSIZE)
