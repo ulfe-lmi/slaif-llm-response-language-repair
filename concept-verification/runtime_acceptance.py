@@ -47,6 +47,20 @@ engineering policy, not a quality result):
    replacement-not-lexical, original-span-not-lexical (original
    spans are at most 4 words).
 
+   The R2-R5 corpus rules above (items 4-6) apply when the policy
+   switch ``post_llm_verification`` (order 046-a, exact bool,
+   default true) is true: the current strict corpus-based linguistic
+   approval, unchanged.  With explicit false the SAME function still
+   runs EVERY structural guard (items 1-3, including the lexical-
+   unit shape rules, which are machine-content safety, not corpus
+   verification), then accepts the structurally safe proposal
+   WITHOUT any corpus query - no replacement unigram, no original
+   unigram route selection, no internal n-gram and no anchored
+   context pair - under the fixed honest label
+   accepted-llm-proposal (never an independent-evidence label).
+   The detector and its corpus eligibility are untouched; the flag
+   is propagated to the composed stage through the same callable.
+
 4. Every replacement word requires an EXACT unigram row with a
    positive count (a known zero or missing row is not known):
    replacement-unigram-uncertain.
@@ -148,6 +162,11 @@ from corpus import Corpus, Evidence
 REPLACEMENT_NOT_LEXICAL = "replacement-not-lexical"
 ORIGINAL_SPAN_NOT_LEXICAL = "original-span-not-lexical"
 ACCEPTED_POSSIBLE_TYPO = "accepted-possible-typo"
+# Fixed content-free accept label for the owner-authorized linguistic
+# opt-out (order 046-a): a structurally safe local proposal accepted
+# without corpus-based linguistic approval.  It is deliberately not
+# an independent-evidence label.
+ACCEPTED_LLM_PROPOSAL = "accepted-llm-proposal"
 
 # Internal joiners consistent with the frozen tokenizer: WORD_RE
 # joins letter runs with the ASCII apostrophe, the typographic
@@ -334,12 +353,21 @@ def accept(
     right: str | None = None,
     left_bounds: tuple[int, int] | None = None,
     right_bounds: tuple[int, int] | None = None,
+    post_llm_verification: bool = True,
 ) -> Acceptance:
     """The single runtime acceptance policy (order 028-a, R1-R5).
 
     Same call/return surface as the frozen historical
     ``repair.accept``; the composed-validation pass routes to this
     same callable so individual and combined stages cannot drift.
+
+    ``post_llm_verification`` (order 046-a, default true): true runs
+    the identical strict linguistic behavior with the existing
+    labels; false, after EVERY structural guard above (stale bounds,
+    whole-token mapping, stale neighbors, protection, barriers,
+    keep/wider/identity, control/newline/grapheme/markup, size and
+    lexical-unit shape), accepts the proposal with no corpus query
+    and the fixed honest ACCEPTED_LLM_PROPOSAL label.
     """
     # Stale-coordinate validation (order 013-a, requirement 14):
     # candidate and neighbor tokens must still match the exact
@@ -449,6 +477,16 @@ def accept(
         is_lexical_unit(word) for word in original_raw
     ):
         return Acceptance(False, ORIGINAL_SPAN_NOT_LEXICAL, None)
+    # Owner-authorized linguistic opt-out (order 046-a): every
+    # structural guard has already run.  Skip ONLY the corpus-based
+    # linguistic approval below - no replacement unigram, no original
+    # unigram route selection, no internal n-gram, no anchored context
+    # pair and therefore no corpus query at all - and accept the
+    # structurally safe proposal under the fixed honest label (never
+    # an independent-evidence label).  Detection corpus usage, the
+    # detector and every structural guard are unchanged.
+    if not post_llm_verification:
+        return Acceptance(True, ACCEPTED_LLM_PROPOSAL, replacement)
     # EXACT positive candidate unigram counts, not merely EXACT: a
     # known zero or missing row cannot certify the replacement word.
     for word in words:

@@ -70,8 +70,17 @@ from tests.test_review_batch import (  # noqa: E402
     _real_spec,
     _tc_baseline,
 )
+import review_policy  # noqa: E402
 
 from corpus import Corpus, Evidence  # noqa: E402
+
+# Owner steering 2026-11-30 (recorded under order 046-a) moved the
+# shipped targets_per_call default to 1; the two-target fixtures of
+# this module pin the EXPLICIT two-target policy (never the changed
+# default) so composed re-validation keeps its intended evidence.
+_TWO_TARGET_POLICY = dataclasses.replace(
+    review_policy.DEFAULT_POLICY, targets_per_call=2
+)
 
 COMPOSED_TEXT = "to wone je"
 
@@ -218,6 +227,7 @@ def _tracked_accept_events() -> tuple[list[str], Callable[..., Acceptance]]:
         right: str | None = None,
         left_bounds: tuple[int, int] | None = None,
         right_bounds: tuple[int, int] | None = None,
+        post_llm_verification: bool = True,
     ) -> Acceptance:
         decision = _real_accept(
             text,
@@ -229,6 +239,7 @@ def _tracked_accept_events() -> tuple[list[str], Callable[..., Acceptance]]:
             right=right,
             left_bounds=left_bounds,
             right_bounds=right_bounds,
+            post_llm_verification=post_llm_verification,
         )
         events.append("ACCEPTED" if decision.accepted else "REJECTED")
         return decision
@@ -448,7 +459,9 @@ class ComposedEngineTests(unittest.TestCase):
         text: str,
     ) -> tuple[str, list[dict[str, object]], list[str]]:
         events, tracked = _tracked_accept_events()
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_TWO_TARGET_POLICY
+        )
         with mock.patch.object(proxy, "accept", tracked):
             engine.begin_request()
             repaired = engine.repair(text)
@@ -645,9 +658,10 @@ class ComposedEngineTests(unittest.TestCase):
         self.assertEqual(events, ["ACCEPTED", "ACCEPTED"])
         self.assertEqual(reviewer.calls, 1)
         # Selection maximum B*T at B=1 with the current default
-        # targets_per_call=20 (order 045-b): this records the
-        # detector selection maximum, not a corpus-query row limit.
-        self.assertEqual(detect_calls, [("local-context", 20)])
+        # targets_per_call=1 (owner steering 2026-11-30, recorded
+        # under order 046-a; was 20 since order 045-b): this records
+        # the detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 1)])
         [detail] = details
         self.assertEqual(detail["replacements"], [])
         self._assert_all(detail, COMPOSED_REJECTED)
@@ -816,7 +830,9 @@ class MappingBoundaryTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_TWO_TARGET_POLICY
+        )
         with (
             mock.patch.object(proxy, "detect", fake_detect),
             mock.patch.object(proxy, "RuntimeCorpus", tracked),
@@ -825,9 +841,10 @@ class MappingBoundaryTests(unittest.TestCase):
             repaired = engine.repair("to wone wtwo wthree wfour je")
         self.assertEqual(repaired, "to wone wtwo wthree wfour je")
         # Selection maximum B*T at B=1 with the current default
-        # targets_per_call=20 (order 045-b): this records the
-        # detector selection maximum, not a corpus-query row limit.
-        self.assertEqual(detect_calls, [("local-context", 20)])
+        # targets_per_call=1 (owner steering 2026-11-30, recorded
+        # under order 046-a; was 20 since order 045-b): this records
+        # the detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 1)])
         [corpus] = captured
         # The exact sequence of every ngram query actually executed:
         # the detector's per-token evidence (14), the two individual
@@ -908,7 +925,9 @@ class LateComposedBudgetTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_TWO_TARGET_POLICY
+        )
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair("to wone wtwo je")
@@ -1073,7 +1092,9 @@ class EngineMappingAbortTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=_TWO_TARGET_POLICY
+        )
         before = _index_state(self.root, self.db)
         with (
             mock.patch.object(composed_validation, "ComposedRecord", stale_record),
@@ -1198,7 +1219,7 @@ class HttpRoundTripTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _harness(self) -> _Harness:
-        harness = _Harness()
+        harness = _Harness(policy=_TWO_TARGET_POLICY)
         self.addCleanup(harness.close)
         harness.engine.index = self.db
         return harness

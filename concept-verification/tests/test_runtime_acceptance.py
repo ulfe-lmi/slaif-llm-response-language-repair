@@ -19,6 +19,7 @@ missing-to-zero default, no quality claim (order 028-a, R8).
 from __future__ import annotations
 
 import json
+import dataclasses
 import sys
 import tempfile
 import time
@@ -34,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
+import review_policy  # noqa: E402
 from composed_validation import (  # noqa: E402
     ComposedMappingError,
     ComposedRecord,
@@ -55,6 +57,14 @@ from runtime_corpus import (  # noqa: E402
     REASON_BUDGET_EXCEEDED,
     RuntimeCorpus,
     RuntimeCorpusError,
+)
+
+# Owner steering 2026-11-30 (recorded under order 046-a) moved the
+# shipped targets_per_call default to 1; the two-occurrence fixture
+# of EngineWordTests pins the EXPLICIT two-target policy (never the
+# changed default) to keep its intended one-review/two-edits shape.
+_TWO_TARGET_POLICY = dataclasses.replace(
+    review_policy.DEFAULT_POLICY, targets_per_call=2
 )
 from tests.test_composed_validation import (  # noqa: E402
     _CloseTrackingCorpus,
@@ -900,6 +910,7 @@ class EngineWordTests(_AcceptCaseBase):
         bigrams: Mapping[str, int],
         replacements: Mapping[str, str],
         text: str,
+        policy: review_policy.ReviewPolicy | None = None,
     ) -> tuple[str, list[dict[str, object]], _SpecReviewer, _CloseTrackingCorpus]:
         db = self._db(unigrams, bigrams)
         before = _index_state(self.root, db)
@@ -911,7 +922,10 @@ class EngineWordTests(_AcceptCaseBase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine_kwargs: dict[str, object] = {"pandoc": _real_spec()}
+        if policy is not None:
+            engine_kwargs["policy"] = policy
+        engine = proxy.RepairEngine(db, reviewer, **engine_kwargs)
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair(text)
@@ -1013,6 +1027,7 @@ class EngineWordTests(_AcceptCaseBase):
             },
             {"wone": "one"},
             "to wone wone je",
+            _TWO_TARGET_POLICY,
         )
         self.assertEqual(repaired, "to one one je")
         self.assertEqual(reviewer.calls, 1)
@@ -1126,9 +1141,10 @@ class PhraseConsumerTests(_AcceptCaseBase):
             engine.begin_request()
             repaired = engine.repair(text)
         # Selection maximum B*T at B=1 with the current default
-        # targets_per_call=20 (order 045-b): this records the
-        # detector selection maximum, not a corpus-query row limit.
-        self.assertEqual(detect_calls, [("local-context", 20)])
+        # targets_per_call=1 (owner steering 2026-11-30, recorded
+        # under order 046-a; was 20 since order 045-b): this records
+        # the detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 1)])
         self.assertEqual(len(captured), 1)
         [corpus] = captured
         [mark] = corpus.marks

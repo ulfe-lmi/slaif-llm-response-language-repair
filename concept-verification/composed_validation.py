@@ -149,6 +149,8 @@ def _revalidate(
     others: Sequence[ComposedRecord],
     corpus: Corpus,
     intervals: Sequence[Interval],
+    *,
+    post_llm_verification: bool = True,
 ) -> bool:
     """Re-run the actual acceptance checks for one record on the
     validation view - the original with the exact ``others`` edits
@@ -191,6 +193,7 @@ def _revalidate(
         right=right.key if right is not None else None,
         left_bounds=(left.start, left.end) if left is not None else None,
         right_bounds=(right.start, right.end) if right is not None else None,
+        post_llm_verification=post_llm_verification,
     )
     return decision.accepted
 
@@ -200,6 +203,8 @@ def validate_composed(
     records: Sequence[ComposedRecord],
     corpus: Corpus,
     intervals: Sequence[Interval],
+    *,
+    post_llm_verification: bool = True,
 ) -> frozenset[int]:
     """Return the indices of the records that survive composed-result
     validation (order 027-a, requirements 3-5).
@@ -230,6 +235,14 @@ def validate_composed(
     completed original with the accurate actual review calls/usage and
     final false dispositions (requirement 6), which is distinct from
     the ordinary rejection of one unsupported conflict group.
+
+    ``post_llm_verification`` (order 046-a, default true) propagates to
+    every revalidation: with true the current strict composed conflict
+    rejection and late evidence-failure semantics are unchanged; with
+    explicit false the composed stage skips ONLY the corpus linguistic
+    vetoes while retaining ALL mapping/rebasing/stale-neighbor/barrier/
+    protection/whole-token proof and the combined exact patch
+    validation (this function is never skipped).
     """
     current = list(range(len(records)))
     while True:
@@ -238,7 +251,14 @@ def validate_composed(
             intact = True
             for index in component:
                 others = [records[i] for i in current if i != index]
-                if not _revalidate(original, records[index], others, corpus, intervals):
+                if not _revalidate(
+                    original,
+                    records[index],
+                    others,
+                    corpus,
+                    intervals,
+                    post_llm_verification=post_llm_verification,
+                ):
                     intact = False
                     break
             if intact:

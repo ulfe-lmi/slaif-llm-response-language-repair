@@ -55,14 +55,20 @@ def _write(tmp: Path, name: str, text: str) -> Path:
 
 
 class ShippedFileTests(unittest.TestCase):
-    def test_shipped_file_has_exact_nine_fields_and_defaults(self) -> None:
+    def test_shipped_file_has_exact_ten_fields_and_defaults(self) -> None:
         self.assertTrue(rp.SHIPPED_CONFIG_PATH.is_file())
         policy = rp.load_review_policy(rp.SHIPPED_CONFIG_PATH)
+        # Order 046-a: the tenth field is the exact bool
+        # post_llm_verification, default true (strict behavior).
+        self.assertIsInstance(policy.post_llm_verification, bool)
+        self.assertTrue(policy.post_llm_verification)
         self.assertEqual(
             policy,
             rp.ReviewPolicy(
                 characters_per_call=1024,
-                targets_per_call=20,
+                # Owner steering 2026-11-30 (recorded under 046-a):
+                # one span per review call.
+                targets_per_call=1,
                 context_codepoints=240,
                 max_prompt_codepoints=16384,
                 max_output_tokens=1536,
@@ -70,6 +76,7 @@ class ShippedFileTests(unittest.TestCase):
                 max_response_bytes=32768,
                 timeout_seconds=15.0,
                 reasoning_effort="low",
+                post_llm_verification=True,
             ),
         )
 
@@ -135,11 +142,14 @@ class AllowanceMathTests(unittest.TestCase):
     def test_selection_maximum_scales_with_targets_per_call(self) -> None:
         policy = rp.DEFAULT_POLICY
         self.assertEqual(policy.selection_maximum(0), 0)
-        self.assertEqual(policy.selection_maximum(1024), 20)
-        self.assertEqual(policy.selection_maximum(1025), 40)
-        # Default analysis gate (32,768 cp): B <= 32, so the default
-        # selection maximum is at most 640 (order 045-a, R1).
-        self.assertEqual(policy.selection_maximum(32768), 640)
+        # Owner steering 2026-11-30 (recorded under 046-a): the
+        # default targets_per_call is 1, so the default selection
+        # maximum is B itself; at the default analysis gate
+        # (32,768 cp) B <= 32 (order 045-a, R1; with the 045-a
+        # default 20 the same gate allowed at most 640).
+        self.assertEqual(policy.selection_maximum(1024), 1)
+        self.assertEqual(policy.selection_maximum(1025), 2)
+        self.assertEqual(policy.selection_maximum(32768), 32)
         scaled = replace(policy, characters_per_call=100, targets_per_call=3)
         self.assertEqual(scaled.selection_maximum(250), 9)
 
@@ -360,14 +370,19 @@ class WireTests(unittest.TestCase):
         self.assertEqual(len(occurrences), 2)
         scaled = replace(rp.DEFAULT_POLICY, targets_per_call=1)
         self.assertIsNone(prepare_targets(TEXT, occurrences, (), scaled))
-        self.assertIsNotNone(prepare_targets(TEXT, occurrences, ()))
+        # An explicitly wider capacity still fits both targets (the
+        # shipped default is one target per call, owner steering
+        # 2026-11-30).
+        wider = replace(rp.DEFAULT_POLICY, targets_per_call=2)
+        self.assertIsNotNone(prepare_targets(TEXT, occurrences, (), wider))
 
     def test_id_offset_keeps_ids_unique_across_batches(self) -> None:
         text = "a a a a a a"
         occurrences = _occurrences(text, "a")
         self.assertEqual(len(occurrences), 6)
-        first = prepare_targets(text, occurrences[:4], (), id_offset=0)
-        second = prepare_targets(text, occurrences[4:], (), id_offset=4)
+        four = replace(rp.DEFAULT_POLICY, targets_per_call=4)
+        first = prepare_targets(text, occurrences[:4], (), four, id_offset=0)
+        second = prepare_targets(text, occurrences[4:], (), four, id_offset=4)
         assert first is not None and second is not None
         ids = [t.id for t in first] + [t.id for t in second]
         self.assertEqual(ids, ["t0", "t1", "t2", "t3", "t4", "t5"])

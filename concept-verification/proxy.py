@@ -1005,8 +1005,11 @@ class RepairEngine:
     # values.  It drives the length-scaled selection allowance, the
     # batch size/context/prompt/output/request/response bounds and the
     # whole-exchange timeout (already env-overridden at the entry
-    # point); it never touches main-request settings or the analysis
-    # gate.
+    # point); the post_llm_verification switch (order 046-a)
+    # propagates to BOTH acceptance stages (individual and composed),
+    # where false skips only the corpus linguistic approval and never
+    # any structural guard.  It never touches main-request settings or
+    # the analysis gate.
     policy: ReviewPolicy = DEFAULT_POLICY
     _details: list[dict[str, object]] | None = None
     # Actual reviewer usage for the in-flight request only; reset on every
@@ -1850,6 +1853,9 @@ class RepairEngine:
                             right=item.right,
                             left_bounds=item.left_bounds,
                             right_bounds=item.right_bounds,
+                            post_llm_verification=(
+                                self.policy.post_llm_verification
+                            ),
                         )
                         acceptance = {
                             "accepted": decision.accepted,
@@ -1924,8 +1930,17 @@ class RepairEngine:
                 # per-proposal acceptance: abort the whole optional pass
                 # from the immutable original (requirement 8).
                 try:
+                    # The SAME immutable policy switch (order 046-a)
+                    # propagates to every composed revalidation: false
+                    # skips only the corpus linguistic vetoes, retaining
+                    # all mapping/rebasing/stale-neighbor/barrier/
+                    # protection/whole-token proof.
                     surviving = composed_validation.validate_composed(
-                        text, composed_records, corpus, intervals
+                        text,
+                        composed_records,
+                        corpus,
+                        intervals,
+                        post_llm_verification=self.policy.post_llm_verification,
                     )
                 except RuntimeCorpusError as exc:
                     late_aborted = True

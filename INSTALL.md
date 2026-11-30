@@ -290,7 +290,8 @@ Existing configured files that pinned an older value keep it for the
 running instance and for every later startup of the same file (only
 omitted fields inherit the documented defaults, and there is no hot
 reload). To move an older explicit configuration to the current
-defaults, edit both `targets_per_call = 4` to `targets_per_call = 20`
+defaults, edit both `targets_per_call = 4` (or `20`) to
+`targets_per_call = 1`
 and `max_prompt_codepoints = 8192` to
 `max_prompt_codepoints = 16384` in the selected `[review]` table,
 preserve every other custom setting, and restart the repair proxy: a
@@ -300,13 +301,16 @@ explicit smaller configured limit (for example the old 8,192 prompt
 cap) remains honored and fails closed: an oversized prompt is not
 sent, later review stops, and the completed original is returned,
 with any earlier actual calls retained in the request-local ledger.
-Twenty targets per call is a maximum, not a guarantee of corrections
-or that every payload fits all configured bounds.
+The shipped default is one target per call (owner instruction
+2026-11-30, so the model is not overloaded); the field remains
+operator-configurable, and a larger configured value is a maximum,
+not a guarantee of corrections or that every payload fits all
+configured bounds.
 
 | Field | Unit | Default | Meaning |
 | --- | --- | ---: | --- |
 | `characters_per_call` | code points | 1024 | One reviewer call is permitted per this many code points of the ORIGINAL completed answer: `B = ceil(N / characters_per_call)`. |
-| `targets_per_call` | count | 20 | Targets per batch; selection is capped at `B × targets_per_call`. |
+| `targets_per_call` | count | 1 | Targets per batch; selection is capped at `B × targets_per_call`. Shipped default 1 since owner instruction 2026-11-30 (was 20, originally 4). |
 | `context_codepoints` | code points | 240 | Bounded original context serialized on each side of a target. |
 | `max_prompt_codepoints` | code points | 16384 | Maximum prompt of one batch request. |
 | `max_output_tokens` | tokens | 1536 | Bounded output of one batch request. |
@@ -314,6 +318,7 @@ or that every payload fits all configured bounds.
 | `max_response_bytes` | bytes | 32768 | One batch response payload; also bounds the owned transport read limit. |
 | `timeout_seconds` | seconds | 15.0 | Absolute whole-exchange deadline for ONE batch; re-anchored per batch. |
 | `reasoning_effort` | name | `"low"` | Reviewer-only wire field, sent as `reasoning = { "effort": … }`. |
+| `post_llm_verification` | boolean | `true` | Post-LLM corpus linguistic approval switch; `false` skips ONLY that approval at both acceptance stages. Every structural guard stays mandatory. |
 
 Standard effort names: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 `max`. The value is sent exactly as configured; whether the backend
@@ -321,18 +326,47 @@ accepts it, and how it interprets it, depends on the selected model. A
 rejected effort is never silently downgraded or omitted — that batch fails
 and the completed original is delivered.
 
+**Post-LLM linguistic verification.** `post_llm_verification` is an exact
+boolean. The default `true` keeps the current strict behavior: after the
+reviewer proposes local edits, every accepted proposal must also pass the
+corpus-based linguistic approval (positive replacement counts and
+supported local evidence), or it is rejected and the completed original is
+kept. An explicit `false` skips ONLY that post-review corpus linguistic
+approval, at both the individual and the composed stage: a structurally
+safe local proposal is accepted even without corpus support, under the
+fixed `accepted-llm-proposal` detail label (never an
+independent-evidence claim). That tradeoff may lower linguistic
+reliability: the proxy no longer vetoes phrases the corpus does not
+support. Every structural guard stays mandatory in both modes — exact
+original spans, whole-token mapping, stale neighbors, protected
+code/math/HTML/links/URLs/config, barriers, keep/wider/identity,
+control/newline/grapheme/markup, lexical-unit shape and the fixed size
+bounds — and the switch is not a whole-answer grammar checker: the
+selective detector still runs unchanged and still requires the corpus to
+find any suspicion at all. The value must be an exact boolean (integers
+`0`/`1`, strings and null are refused at startup with the fixed
+content-free reason), is never sent to the reviewer, and applies only
+after a restart (no hot reload). To disable post-LLM linguistic
+verification, set `post_llm_verification = false` in the selected
+`[review]` table and restart the proxy:
+
+```toml
+[review]
+post_llm_verification = false
+```
+
 - **The allowance is not the call count.** `B` is a maximum: no eligible
   suspicion means zero calls, and empty batches are never sent. The
   existing analysis gate (32,768 code points / 131,072 UTF-8 bytes) still
   bypasses over-limit answers entirely, so at the defaults `B` is at most
-  32 (at most 640 targets, and at most 480 s of summed per-call review
+  32 (at most 32 targets, and at most 480 s of summed per-call review
   waiting budget). That sum is a per-call waiting budget, not total observed
   latency and not a guaranteed number of corrections: main generation, CPU
   work, delivery and governed cleanup have their own separate budgets, and
   no overall request deadline is implied.
 - **Short answer.** 2,000 code points, defaults: `B = ceil(2000/1024) = 2`
-  calls are permitted, up to 40 targets.
-- **Long answer.** 30,000 code points, defaults: `B = 30`, up to 600
+  calls are permitted, up to 2 targets.
+- **Long answer.** 30,000 code points, defaults: `B = 30`, up to 30
   targets in 30 sequential isolated batches.
 - **Fixed structural limits.** The proposal JSON bound (8,192 code points),
   the 128 code-point target/replacement bound, the 8 replacement-word bound

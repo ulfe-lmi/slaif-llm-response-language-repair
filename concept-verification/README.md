@@ -72,8 +72,10 @@ semantics.
   policy (default reviewer thinking effort `low`; see
   [INSTALL.md — Review policy configuration](../INSTALL.md#review-policy-configuration)).
   The default allowance is ceil(N / 1,024) calls for N code points of the
-  completed original answer, with up to twenty targets per call. Empty
-  batches are never sent. Defined logprobs are removed unconditionally
+  completed original answer, with one target per call by default
+  (operator-configurable `targets_per_call`; default 1 since owner
+  instruction 2026-11-30, was 20, originally 4). Empty batches are never
+  sent. Defined logprobs are removed unconditionally
   before any eligibility decision, and main-generation usage and review
   usage are accounted separately; neither is an inference bill for the
   edited text length.
@@ -106,7 +108,7 @@ grouped by runtime concern:
 - **Main-upstream generation**
   - [upstream_setup.py](upstream_setup.py) and [upstream_worker.py](upstream_worker.py) — bounded main-upstream setup and owned fetch.
 - **Reviewer**
-  - [review_policy.py](review_policy.py) and [repair-proxy.toml](repair-proxy.toml) — the immutable operator review policy and its shipped adjacent default file.
+  - [review_policy.py](review_policy.py) and [repair-proxy.toml](repair-proxy.toml) — the immutable operator review policy, including the exact-bool `post_llm_verification` switch (default `true`: strict corpus approval; `false` skips only that post-review corpus linguistic approval, never any structural guard), and its shipped adjacent default file.
   - [review_transport.py](review_transport.py) and [review_worker.py](review_worker.py) — isolated non-streaming reviewer exchange.
   - [batch_review.py](batch_review.py) — occurrence-addressed proposal batches and caps.
   - [qwen_client.py](qwen_client.py) — reviewer HTTP client, typed completed envelope.

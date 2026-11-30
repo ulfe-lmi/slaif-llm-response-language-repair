@@ -2201,8 +2201,16 @@ class DetailsComposedRollbackTests(_DetailsCase):
         real_validate = composed_validation.validate_composed
         observations: list[tuple[str, tuple, frozenset[int]]] = []
 
-        def observing_validate(original, records, corpus, intervals):
-            result = real_validate(original, records, corpus, intervals)
+        def observing_validate(
+            original, records, corpus, intervals, *, post_llm_verification: bool = True
+        ):
+            result = real_validate(
+                original,
+                records,
+                corpus,
+                intervals,
+                post_llm_verification=post_llm_verification,
+            )
             observations.append((original, tuple(records), result))
             return result
 

@@ -12,10 +12,23 @@ or directory search and no hot reload.
 
 The policy affects reviewer requests ONLY (selection allowance, batch
 size, bounded context, prompt/output/request/response bounds, whole-exchange
-timeout and the wire ``reasoning.effort``).  It never touches main-request
-reasoning settings, the main capture/intake/admission/delivery budgets, the
-fixed exact-span/proposal/CPU-acceptance safety constraints or the analysis
+timeout, the wire ``reasoning.effort`` and the post-LLM linguistic
+verification switch).  It never touches main-request reasoning settings,
+the main capture/intake/admission/delivery budgets, the fixed
+exact-span/proposal/CPU-acceptance safety constraints or the analysis
 eligibility gate.
+
+The ``post_llm_verification`` switch (order 046-a) is an exact bool,
+default true: with true the current strict corpus-based linguistic
+approval is unchanged; with explicit false ONLY the post-review corpus
+linguistic approval is skipped, at both the individual and the composed
+stage, so a structurally safe local proposal is accepted without corpus
+evidence under the fixed honest ``accepted-llm-proposal`` label.  Every
+structural guard (exact original span, whole-token mapping, stale
+neighbors, protected content, barriers, keep/wider/identity,
+control/newline/grapheme/markup, lexical-unit shape and size) stays
+mandatory, the detector keeps its corpus eligibility, and the flag is
+never sent to the reviewer wire.
 
 Failures are :class:`ReviewPolicyError` with fixed content-free diagnostic
 labels: they name the offending section/key and the expected constraint,
@@ -50,7 +63,12 @@ INT_FIELDS: tuple[str, ...] = (
 )
 TIMEOUT_FIELD = "timeout_seconds"
 EFFORT_FIELD = "reasoning_effort"
-KNOWN_FIELDS: frozenset[str] = frozenset(INT_FIELDS) | {TIMEOUT_FIELD, EFFORT_FIELD}
+POST_LLM_VERIFICATION_FIELD = "post_llm_verification"
+KNOWN_FIELDS: frozenset[str] = frozenset(INT_FIELDS) | {
+    TIMEOUT_FIELD,
+    EFFORT_FIELD,
+    POST_LLM_VERIFICATION_FIELD,
+}
 
 #: Complete standard reasoning-effort names (backend interpretation is
 #: provider-dependent; the wire field is sent exactly as configured and is
@@ -71,13 +89,15 @@ REASONING_EFFORTS: tuple[str, ...] = (
 MAX_TRANSPORT_CAP = 0xFFFF_FFFF
 
 #: Documented defaults - the shipped adjacent file carries exactly these
-#: values; absent keys in the selected file take them.  Order 045-a:
-#: targets_per_call defaults to 20 (was 4) and max_prompt_codepoints to
-#: 16384 (was 8192) so a normal 20-target context fits the default
-#: prompt bound; every other default and all fixed safety bounds are
-#: unchanged.
+#: values; absent keys in the selected file take them.  Order 045-a set
+#: targets_per_call to 20 (was 4) and max_prompt_codepoints to 16384
+#: (was 8192); owner steering 2026-11-30 (attributed, recorded under
+#: order 046-a) then set the targets_per_call DEFAULT to 1 - one span
+#: per review call so the model is not overloaded - while the field
+#: stays operator-configurable.  Every other default and all fixed
+#: safety bounds are unchanged.
 DEFAULT_CHARACTERS_PER_CALL = 1024
-DEFAULT_TARGETS_PER_CALL = 20
+DEFAULT_TARGETS_PER_CALL = 1
 DEFAULT_CONTEXT_CODEPOINTS = 240
 DEFAULT_MAX_PROMPT_CODEPOINTS = 16384
 DEFAULT_MAX_OUTPUT_TOKENS = 1536
@@ -85,6 +105,7 @@ DEFAULT_MAX_REQUEST_BYTES = 32_768
 DEFAULT_MAX_RESPONSE_BYTES = 32_768
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_REASONING_EFFORT = "low"
+DEFAULT_POST_LLM_VERIFICATION = True
 
 
 class ReviewPolicyError(ValueError):
@@ -109,6 +130,11 @@ class ReviewPolicy:
     exact ints (bool rejected); ``timeout_seconds`` is a finite positive
     int/float stored as float.  ``reasoning_effort`` is one of the explicit
     standard names and is the reviewer-only wire default.
+    ``post_llm_verification`` (order 046-a) is an exact bool defaulting to
+    true; explicit false skips ONLY the post-review corpus linguistic
+    approval at both acceptance stages, keeping every structural guard,
+    the pinned Pandoc mapping and the exact original-span proof mandatory,
+    and is never sent upstream.
     """
 
     characters_per_call: int
@@ -120,6 +146,9 @@ class ReviewPolicy:
     max_response_bytes: int
     timeout_seconds: float
     reasoning_effort: str
+    # Final defaulted field: positional construction of the nine original
+    # fields stays compatible (order 046-a, requirement 1).
+    post_llm_verification: bool = DEFAULT_POST_LLM_VERIFICATION
 
     def review_call_allowance(self, codepoints: int) -> int:
         """B = ceil(N / characters_per_call) for the ORIGINAL completed
@@ -147,6 +176,7 @@ DEFAULT_POLICY = ReviewPolicy(
     max_response_bytes=DEFAULT_MAX_RESPONSE_BYTES,
     timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
     reasoning_effort=DEFAULT_REASONING_EFFORT,
+    post_llm_verification=DEFAULT_POST_LLM_VERIFICATION,
 )
 
 _DEFAULTS: dict[str, Any] = {
@@ -159,6 +189,7 @@ _DEFAULTS: dict[str, Any] = {
     "max_response_bytes": DEFAULT_MAX_RESPONSE_BYTES,
     "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
     "reasoning_effort": DEFAULT_REASONING_EFFORT,
+    "post_llm_verification": DEFAULT_POST_LLM_VERIFICATION,
 }
 
 
@@ -212,6 +243,15 @@ def _validate_effort(section: str, key: str, value: Any) -> str:
     return value
 
 
+def _validate_bool(section: str, key: str, value: Any) -> bool:
+    # Exact bool (order 046-a, requirement 1): integers 0/1, strings,
+    # null and every other unexpected type are rejected - a truthy value
+    # is not a boolean.
+    if type(value) is not bool:
+        raise _fail("wrong type", f"[{section}]{key} must be a boolean")
+    return value
+
+
 def parse_review_policy_document(document: Any) -> ReviewPolicy:
     """Strictly parse one decoded TOML document into a ReviewPolicy.
 
@@ -243,6 +283,10 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
         )
     if EFFORT_FIELD in review:
         values[EFFORT_FIELD] = _validate_effort(REVIEW_SECTION, EFFORT_FIELD, review[EFFORT_FIELD])
+    if POST_LLM_VERIFICATION_FIELD in review:
+        values[POST_LLM_VERIFICATION_FIELD] = _validate_bool(
+            REVIEW_SECTION, POST_LLM_VERIFICATION_FIELD, review[POST_LLM_VERIFICATION_FIELD]
+        )
     return ReviewPolicy(**values)
 
 

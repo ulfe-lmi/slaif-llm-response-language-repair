@@ -1,6 +1,8 @@
 # SLAIF repair proxy - reviewer policy (order 040-a; default
-# targets_per_call 20 and max_prompt_codepoints 16384 since order
-# 045-a - was 4 and 8192).
+# max_prompt_codepoints 16384 since order 045-a - was 8192;
+# post_llm_verification option since order 046-a; default
+# targets_per_call 1 since owner steering 2026-11-30 - was 20,
+# originally 4 - one span per review call, operator configurable).
 #
 # This is the shipped adjacent default. Normal startup selection is
 # deterministic: the CONCEPT_CONFIG environment variable, when set;
@@ -39,7 +41,7 @@ characters_per_call = 1024
 # batched in consecutive groups of this many per fresh reviewer request
 # (each occurrence is batched at most once; no re-detection on edited
 # text). Sequential, at most one batch in flight, no retry.
-targets_per_call = 20
+targets_per_call = 1
 
 # Bounded original context serialized per target occurrence, in code
 # points, on each side of the target.
@@ -73,3 +75,19 @@ timeout_seconds = 15.0
 # silently downgraded or omitted - the batch fails and the completed
 # original is delivered.
 reasoning_effort = "low"
+
+# Post-LLM linguistic verification switch (order 046-a, exact boolean):
+# true (the default) keeps the current strict corpus-based approval of
+# every local proposal.  Explicit false skips ONLY that post-review
+# corpus linguistic approval, at both the individual and the composed
+# stage: a structurally safe LLM local proposal is accepted even without
+# corpus support, under the fixed honest "accepted-llm-proposal" label
+# (never an independent-evidence claim; linguistic reliability may be
+# lower).  Every structural guard stays mandatory in both modes: exact
+# original spans, whole-token mapping, stale neighbors, protected
+# code/math/HTML/URLs/config, barriers, keep/wider/identity, control/
+# newline/markup, grapheme safety, lexical-unit shape and the fixed size
+# bounds.  The detector and its corpus eligibility are unchanged, the
+# flag is never sent to the reviewer, and applying a change needs a
+# restart (no hot reload).
+post_llm_verification = true
