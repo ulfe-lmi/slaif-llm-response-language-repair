@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
+
 
 @dataclass(frozen=True, order=True)
 class Interval:
@@ -24,13 +26,22 @@ class Interval:
     reason: str
 
 
-def protected_intervals(text: str, tool_arguments: tuple[str, ...] = ()) -> list[Interval]:
+def protected_intervals(
+    text: str,
+    tool_arguments: tuple[str, ...] = (),
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> list[Interval]:
     """Protected intervals for one completed answer (code-point offsets).
 
     Mandatory Pandoc structural parse; conservative residual refinement of
     the granted prose.  Raises ``PandocStartupError`` (never returns a
     regex-only result) when the structural parse or mapping cannot be
     proved.
+
+    The optional ``policy`` (order 048-a) gates its own rules exactly as
+    in the engine: with ``pandoc_parsing`` false the spec is never
+    resolved or run and the whole original is the candidate text, with
+    the still-enabled residual recognizers subtracted downstream.
     """
     from pandoc_protection import (
         PandocStartupError,
@@ -39,11 +50,14 @@ def protected_intervals(text: str, tool_arguments: tuple[str, ...] = ()) -> list
         resolve_pandoc_spec,
     )
 
-    spec = resolve_pandoc_spec()
-    outcome = protect_with_pandoc(spec, text)
+    if policy.pandoc_parsing:
+        spec = resolve_pandoc_spec()
+        outcome = protect_with_pandoc(spec, text, policy)
+    else:
+        outcome = protect_with_pandoc(None, text, policy)
     if not outcome.ok:
         raise PandocStartupError(outcome.reason or "PANDOC_PROTECTION", outcome.detail)
-    return compose_protection(text, outcome, tool_arguments)
+    return compose_protection(text, outcome, tool_arguments, policy)
 
 
 def is_protected(start: int, end: int, intervals: list[Interval]) -> bool:

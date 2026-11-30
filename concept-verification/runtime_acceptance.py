@@ -152,6 +152,7 @@ import unicodedata
 
 from detector import WORD_RE, Candidate, tokenize
 from pandoc_protection import grapheme_sensitive
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval, is_protected
 from qwen_client import Proposal
 from repair import Acceptance
@@ -354,6 +355,7 @@ def accept(
     left_bounds: tuple[int, int] | None = None,
     right_bounds: tuple[int, int] | None = None,
     post_llm_verification: bool = True,
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> Acceptance:
     """The single runtime acceptance policy (order 028-a, R1-R5).
 
@@ -368,6 +370,14 @@ def accept(
     keep/wider/identity, control/newline/grapheme/markup, size and
     lexical-unit shape), accepts the proposal with no corpus query
     and the fixed honest ACCEPTED_LLM_PROPOSAL label.
+
+    ``protection`` (order 048-a, R5/R6): the Unicode grapheme guard
+    on the replacement follows ``unicode_grapheme_safety``; the
+    exact original-slice equality, whole-token tiling and stale-
+    neighbor proof follow ``exact_span_patch_integrity`` (the raw
+    neighbor bounds still serve the barrier and evidence checks, and
+    the in-range bounds, protection, barrier, control/newline,
+    markup, size and lexical guards always remain).
     """
     # Stale-coordinate validation (order 013-a, requirement 14):
     # candidate and neighbor tokens must still match the exact
@@ -376,23 +386,31 @@ def accept(
     # coordinates cannot match by Python slice semantics.
     if not 0 <= candidate.start < candidate.end <= len(text):
         return Acceptance(False, "stale-candidate-bounds", None)
-    if text[candidate.start : candidate.end] != candidate.text:
+    if (
+        protection.exact_span_patch_integrity
+        and text[candidate.start : candidate.end] != candidate.text
+    ):
         return Acceptance(False, "stale-candidate-bounds", None)
-    # Whole-token span proof (order 028-a, R2/R3): the span must be
-    # tiled by actual frozen tokens; a partial word ("alpha" inside
-    # "alphabeta") is stale candidate bounds.
-    tokens = tokenize(text, intervals)
-    start_index = next(
-        (i for i, token in enumerate(tokens) if token.start == candidate.start),
-        None,
-    )
-    if start_index is None:
-        return Acceptance(False, "stale-candidate-bounds", None)
-    end_index = start_index
-    while end_index < len(tokens) and tokens[end_index].end < candidate.end:
-        end_index += 1
-    if end_index >= len(tokens) or tokens[end_index].end != candidate.end:
-        return Acceptance(False, "stale-candidate-bounds", None)
+    if protection.exact_span_patch_integrity:
+        # Whole-token span proof (order 028-a, R2/R3): the span must be
+        # tiled by actual frozen tokens; a partial word ("alpha" inside
+        # "alphabeta") is stale candidate bounds.
+        tokens = tokenize(text, intervals)
+        start_index = next(
+            (i for i, token in enumerate(tokens) if token.start == candidate.start),
+            None,
+        )
+        if start_index is None:
+            return Acceptance(False, "stale-candidate-bounds", None)
+        end_index = start_index
+        while end_index < len(tokens) and tokens[end_index].end < candidate.end:
+            end_index += 1
+        if end_index >= len(tokens) or tokens[end_index].end != candidate.end:
+            return Acceptance(False, "stale-candidate-bounds", None)
+    else:
+        tokens = ()
+        start_index = None
+        end_index = None
     # Stale-neighbor validation plus the IMMEDIATE-adjacent frozen
     # token proof (order 028-a, R2/R3): each claimed neighbor must
     # be the exact token directly adjacent to the whole span in the
@@ -402,31 +420,33 @@ def accept(
     # proved bounds is unproved adjacency and cannot be used for
     # support.
     if left is not None and left_bounds is not None:
-        left_start, left_end = left_bounds
-        if not 0 <= left_start < left_end <= len(text):
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        # Neighbor tokens arrive as tokenizer keys (casefolded);
-        # compare the original slice under the same convention.
-        if text[left_start : left_end].casefold() != left:
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        if start_index == 0:
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        adjacent = tokens[start_index - 1]
-        if (left_start, left_end) != (adjacent.start, adjacent.end):
-            return Acceptance(False, "stale-neighbor-bounds", None)
+        if protection.exact_span_patch_integrity:
+            left_start, left_end = left_bounds
+            if not 0 <= left_start < left_end <= len(text):
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            # Neighbor tokens arrive as tokenizer keys (casefolded);
+            # compare the original slice under the same convention.
+            if text[left_start : left_end].casefold() != left:
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            if start_index == 0:
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            adjacent = tokens[start_index - 1]
+            if (left_start, left_end) != (adjacent.start, adjacent.end):
+                return Acceptance(False, "stale-neighbor-bounds", None)
     elif left is not None:
         left = None
     if right is not None and right_bounds is not None:
-        right_start, right_end = right_bounds
-        if not 0 <= right_start < right_end <= len(text):
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        if text[right_start : right_end].casefold() != right:
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        if end_index + 1 >= len(tokens):
-            return Acceptance(False, "stale-neighbor-bounds", None)
-        adjacent = tokens[end_index + 1]
-        if (right_start, right_end) != (adjacent.start, adjacent.end):
-            return Acceptance(False, "stale-neighbor-bounds", None)
+        if protection.exact_span_patch_integrity:
+            right_start, right_end = right_bounds
+            if not 0 <= right_start < right_end <= len(text):
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            if text[right_start : right_end].casefold() != right:
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            if end_index + 1 >= len(tokens):
+                return Acceptance(False, "stale-neighbor-bounds", None)
+            adjacent = tokens[end_index + 1]
+            if (right_start, right_end) != (adjacent.start, adjacent.end):
+                return Acceptance(False, "stale-neighbor-bounds", None)
     elif right is not None:
         right = None
     if is_protected(candidate.start, candidate.end, intervals):
@@ -456,7 +476,9 @@ def accept(
     # The replacement must be grapheme-stable throughout: a
     # combining mark or joiner anywhere in it (e.g. a mid-word NFD
     # sequence) is unproved.
-    if any(grapheme_sensitive(char) for char in replacement):
+    if protection.unicode_grapheme_safety and any(
+        grapheme_sensitive(char) for char in replacement
+    ):
         return Acceptance(False, "grapheme-sensitive-replacement", None)
     if re.search(r"[`<>\[\]{}]", replacement):
         return Acceptance(False, "markup", None)

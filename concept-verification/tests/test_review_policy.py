@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import batch_review  # noqa: E402
+import protection_policy as pp  # noqa: E402
 import proxy  # noqa: E402
 import review_policy as rp  # noqa: E402
 from batch_review import (  # noqa: E402
@@ -827,6 +828,193 @@ class RealEntrypointWiringTests(unittest.TestCase):
         )
         self.assertIsNotNone(built)
         self.assertTrue(cast(str, built).startswith("Wiring SENTINEL-WORDING.\n{"))
+
+
+class ProtectionPolicyWiringTests(unittest.TestCase):
+    """Order 048-a R1/R2: ONE decoded selected-file snapshot feeds both
+    strict parsers; absent sections/keys keep the all-true defaults;
+    unknown sections/keys and non-boolean values are refused with fixed
+    content-free details that never echo the offending name."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_shipped_file_parses_all_true(self) -> None:
+        policy = pp.load_protection_policy()
+        self.assertEqual(policy, pp.DEFAULT_PROTECTION_POLICY)
+        self.assertEqual(len(vars(policy)), 25)
+        self.assertTrue(all(value is True for value in vars(policy).values()))
+
+    def test_absent_sections_and_keys_keep_all_true(self) -> None:
+        self.assertEqual(
+            pp.parse_protection_policy_document(
+                {"review": {"targets_per_call": 7}}
+            ),
+            pp.DEFAULT_PROTECTION_POLICY,
+        )
+        path = _write(self.tmp, "review-only.toml", "[review]\ntargets_per_call = 7\n")
+        self.assertEqual(
+            pp.load_protection_policy(path), pp.DEFAULT_PROTECTION_POLICY
+        )
+
+    def test_unknown_section_refused_without_echo(self) -> None:
+        path = _write(self.tmp, "bad.toml", "[review]\n\n[attacker-section]\nx = 1\n")
+        with self.assertRaises(pp.ProtectionPolicyError) as ctx:
+            pp.load_protection_policy(path)
+        self.assertEqual(ctx.exception.reason, "unknown section")
+        self.assertEqual(
+            ctx.exception.detail,
+            "only the review, repair and protection tables are allowed",
+        )
+        self.assertNotIn("attacker-section", str(ctx.exception))
+
+    def test_unknown_repair_key_refused_without_echo(self) -> None:
+        path = _write(self.tmp, "bad.toml", "[repair]\nenabled = true\nextra-key = 1\n")
+        with self.assertRaises(pp.ProtectionPolicyError) as ctx:
+            pp.load_protection_policy(path)
+        self.assertEqual(ctx.exception.reason, "unknown key")
+        self.assertEqual(
+            ctx.exception.detail, "[repair] accepts only the enabled key"
+        )
+        self.assertNotIn("extra-key", str(ctx.exception))
+
+    def test_unknown_protection_key_refused_without_echo(self) -> None:
+        path = _write(
+            self.tmp, "bad.toml", "[protection]\nurls = true\nattacker-key = 1\n"
+        )
+        with self.assertRaises(pp.ProtectionPolicyError) as ctx:
+            pp.load_protection_policy(path)
+        self.assertEqual(ctx.exception.reason, "unknown key")
+        self.assertEqual(
+            ctx.exception.detail,
+            "[protection] accepts only the documented protection keys",
+        )
+        self.assertNotIn("attacker-key", str(ctx.exception))
+
+    def test_non_boolean_values_refused(self) -> None:
+        bodies = (
+            "[repair]\nenabled = 1\n",
+            "[repair]\nenabled = 0\n",
+            "[repair]\nenabled = 'true'\n",
+            "[protection]\nurls = 'true'\n",
+            "[protection]\nurls = 1\n",
+        )
+        for index, body in enumerate(bodies):
+            path = _write(self.tmp, f"bad-{index}.toml", body)
+            with self.assertRaises(pp.ProtectionPolicyError) as ctx:
+                pp.load_protection_policy(path)
+            self.assertEqual(ctx.exception.reason, "wrong type")
+
+    def test_explicit_false_honored_rest_default_true(self) -> None:
+        path = _write(
+            self.tmp,
+            "partial.toml",
+            "[repair]\nenabled = true\n\n[protection]\npaths = false\n",
+        )
+        policy = pp.load_protection_policy(path)
+        self.assertFalse(policy.paths)
+        self.assertTrue(policy.urls)
+        self.assertTrue(policy.pandoc_parsing)
+        self.assertTrue(policy.repair_enabled)
+
+    def test_review_table_accepted_but_never_read(self) -> None:
+        document = {"review": {"targets_per_call": 7}, "repair": {"enabled": False}}
+        policy = pp.parse_protection_policy_document(document)
+        self.assertFalse(policy.repair_enabled)
+        self.assertTrue(policy.urls)
+
+    def test_single_decoded_document_feeds_both_strict_parsers(self) -> None:
+        # The selected file is decoded ONCE and the same document object
+        # is parsed strictly by both loaders, exactly as main() wires it.
+        path = _write(
+            self.tmp,
+            "wiring.toml",
+            "[review]\ntargets_per_call = 9\n\n"
+            "[repair]\nenabled = true\n\n"
+            "[protection]\nrelative_paths = false\n",
+        )
+        document = rp.load_config_document(path)
+        review = rp.load_review_policy(document=document)
+        protection = pp.load_protection_policy(document=document)
+        self.assertEqual(review.targets_per_call, 9)
+        self.assertFalse(protection.relative_paths)
+        self.assertTrue(protection.urls)
+
+        class _PassiveReviewer:
+            def review(self, sentence: str, target: str, variant: str = "frozen-v1") -> object:
+                raise AssertionError("reviewer must not be called")
+
+            def review_batch(self, sentence: str, targets: object) -> object:
+                raise AssertionError("reviewer must not be called")
+
+        # main() replaces the parsed review policy (timeout override) and
+        # then constructs the engine with the SAME protection snapshot
+        # instance parsed from the one decoded document.
+        replaced_policy = replace(review, timeout_seconds=12.5)
+        self.assertEqual(replaced_policy.timeout_seconds, 12.5)
+        self.assertEqual(replaced_policy.targets_per_call, 9)
+        engine = proxy.RepairEngine(
+            self.tmp / "absent.sqlite",
+            _PassiveReviewer(),  # type: ignore[arg-type]
+            policy=replaced_policy,
+            protection=protection,
+        )
+        self.assertIs(engine.protection, protection)
+        self.assertFalse(engine.protection.relative_paths)
+
+    def test_pandoc_startup_qualified_when_on(self) -> None:
+        # Control: with the shipped all-true selection, a missing binary
+        # still fails the mandatory startup qualification BEFORE any
+        # proxy construction.
+        built: list[bool] = []
+
+        class _ProbeProxy(proxy.ConceptProxy):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                built.append(True)
+                raise AssertionError("proxy must not be built")
+
+        env = {
+            "CONCEPT_PANDOC": str(self.tmp / "missing"),
+            "CONCEPT_INDEX": str(self.tmp / "absent.sqlite"),
+        }
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(proxy, "ConceptProxy", _ProbeProxy), \
+                self.assertRaises(SystemExit) as ctx:
+            proxy.main()
+        self.assertIn("pandoc startup failure", str(ctx.exception))
+        self.assertEqual(built, [])
+
+    def test_pandoc_parsing_off_skips_startup_qualification(self) -> None:
+        # The SAME missing binary: with pandoc_parsing = false the
+        # startup gate is skipped - main() proceeds to proxy
+        # construction without resolving, checking or running Pandoc
+        # (order 048-a, R3).
+        config = _write(
+            self.tmp,
+            "pandoc-off.toml",
+            "[review]\n\n[protection]\npandoc_parsing = false\n",
+        )
+
+        class _ReachedConstruction(Exception):
+            pass
+
+        class _ProbeProxy(proxy.ConceptProxy):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                raise _ReachedConstruction()
+
+        env = {
+            "CONCEPT_PANDOC": str(self.tmp / "missing"),
+            "CONCEPT_INDEX": str(self.tmp / "absent.sqlite"),
+            "CONCEPT_CONFIG": str(config),
+        }
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(proxy, "ConceptProxy", _ProbeProxy):
+            with self.assertRaises(_ReachedConstruction):
+                proxy.main()
 
 
 if __name__ == "__main__":

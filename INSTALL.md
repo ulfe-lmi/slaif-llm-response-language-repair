@@ -340,9 +340,11 @@ blank content, or content over the configured `max_prompt_codepoints`
 refuses startup with a fixed content-free reason — there is no
 baked-in instruction and no fallback, and an invalid explicit selection
 never substitutes the default. Whatever the wording says, the machine
-protection stays mandatory: the batch-v1 target framing, the raw-JSON
-only reply contract, the strict response schema, the exact original
-spans/protection and every configured bound still apply. To use your
+framing stays mandatory: the batch-v1 target framing, the raw-JSON
+only reply contract, the strict response schema and every configured
+bound still apply, and the reviewer prompt itself cannot override
+configured protection: the exact original spans/protection guards are
+the all-true `[protection]` defaults described below. To use your
 own instruction, set the key in the selected `[review]` table and
 restart the proxy (no hot reload):
 
@@ -364,8 +366,9 @@ safe local proposal is accepted even without corpus support, under the
 fixed `accepted-llm-proposal` detail label (never an
 independent-evidence claim). That tradeoff may lower linguistic
 reliability: the proxy no longer vetoes phrases the corpus does not
-support. Every structural guard stays mandatory in both modes — exact
-original spans, whole-token mapping, stale neighbors, protected
+support. Every structural guard in the `[protection]` table below
+(all `true` by default) stays in force in both modes — exact original
+spans, whole-token mapping, stale neighbors, protected
 code/math/HTML/links/URLs/config, barriers, keep/wider/identity,
 control/newline/grapheme/markup, lexical-unit shape and the fixed size
 bounds — and the switch is not a whole-answer grammar checker: the
@@ -421,6 +424,54 @@ response) stops later batches and returns the completed original answer
 text; the unconditional defined-location logprobs removal still applies, and
 individually rejected but structurally valid proposals keep the existing
 independent behavior.
+
+### Repair and protection switches
+
+The same selected TOML file also carries `[repair]` with one key,
+`enabled`, and `[protection]` with 24 keys. All 25 keys are exact
+booleans and all ship and default `true`: an older external file without
+these tables keeps the accepted all-guarantees behavior. Unknown tables
+or keys, and every non-boolean value, refuse startup with a fixed
+content-free reason exactly like the `[review]` fields. There is no hot
+reload: stop and restart the proxy after editing; the file is loaded
+once and the same immutable policy governs parsing, mapping, grants,
+detection, batch preparation, individual and composed acceptance and
+final application.
+
+`[repair] enabled = false` is the global optional-repair bypass: the
+answer is delivered unchanged with zero analysis, Pandoc, corpus,
+detection or reviewer work, and startup skips the Pandoc qualification.
+Main generation, transport, failure and cancellation, the mandatory
+logprobs removal and the automatic honest `llm_language_repair` details
+are unaffected.
+
+Each `[protection]` key gates ONLY its own rule: turning one off never
+removes a span another enabled rule still protects, and no key changes
+main-request settings, the analysis gate, transport or failure
+behavior. With all keys `true` the behavior is the accepted
+all-guarantees behavior; `false` deliberately reduces the stated
+guarantees exactly as follows (independent of the `[review]`
+`post_llm_verification` switch):
+
+| Key(s) | Default | Effect when false |
+| --- | --- | --- |
+| `urls`, `paths`, `relative_paths` | `true` | No URL, absolute-path or relative-path residual spans. |
+| `shell_commands` | `true` | No whole shell command-line spans (standalone flag spans keep their own key; the legacy shared `shell` reason label remains). |
+| `shell_flags` | `true` | No standalone option-token spans (command lines keep their own key). |
+| `environment_variables` | `true` | No environment-variable spans. |
+| `identifiers`, `uppercase_identifiers` | `true` | No machine identifier spans. |
+| `numbers_and_units` | `true` | No number/unit spans. |
+| `tex_parentheses`, `tex_brackets`, `tex_environments` | `true` | No closed TeX delimiter/environment spans. |
+| `unterminated_tex_parentheses`, `unterminated_tex_brackets` | `true` | No conservative malformed-opener protection (an unterminated `\( \[` no longer protects to the end of its line). |
+| `json_fragments`, `config_fragments`, `xml_fragments` | `true` | No JSON/config/XML machine-fragment spans. |
+| `quoted_text`, `html_element_contents`, `blockquotes` | `true` | Ordinary contents of quoted text, HTML elements and blockquotes are treated as granted prose; nested enabled protection still applies. AST grants - see `pandoc_parsing`. |
+| `pandoc_parsing` | `true` | Pandoc resolution, the startup capability check, the subprocess and ALL AST-derived protection are skipped (no weaker-parser fallback): the WHOLE original answer is the candidate text and only the still-enabled residual recognizers are subtracted from it; the AST-only keys `quoted_text`, `html_element_contents`, `blockquotes` and `exact_source_mapping` are INERT while Pandoc is off (no Pandoc, no AST, no effect); the residual recognizers and the downstream `unicode_grapheme_safety` / `exact_span_patch_integrity` flags still apply. |
+| `exact_source_mapping` | `true` | Syntactically usable numeric Pandoc positions are trusted without the exact original-text / NFC provenance vetoes (coordinates must still lie within the original geometry; unusable positions still address nothing and are never invented). |
+| `unicode_grapheme_safety` | `true` | Grapheme-safety guards skipped consistently through Pandoc grants, detector target gates, batch preparation, individual and composed acceptance and final patch application; independent lexical/UTF-8/encoding checks remain. |
+| `exact_span_patch_integrity` | `true` | Stale-target/exact-slice/whole-token/neighbor proofs, cross-batch identity/overlap checks, composed rebasing/mapping proof and final protected-slice verification skipped at their real phases; basic in-range geometry, batch-v1 schema, word/phrase/size limits, enabled protected barriers, corpus approval via `post_llm_verification` and truthful metadata remain. |
+
+The shipped `repair-proxy.toml` comments stay the complete reference for
+each key.
 
 ## Original answer and applied-edit details
 

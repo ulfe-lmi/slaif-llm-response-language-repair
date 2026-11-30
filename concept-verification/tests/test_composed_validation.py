@@ -38,6 +38,10 @@ import config  # noqa: E402
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 import review_policy  # noqa: E402
+from protection_policy import (  # noqa: E402
+    DEFAULT_PROTECTION_POLICY,
+    ProtectionPolicy,
+)
 from batch_review import (  # noqa: E402
     BatchProposal,
     BatchResult,
@@ -228,6 +232,7 @@ def _tracked_accept_events() -> tuple[list[str], Callable[..., Acceptance]]:
         left_bounds: tuple[int, int] | None = None,
         right_bounds: tuple[int, int] | None = None,
         post_llm_verification: bool = True,
+        protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     ) -> Acceptance:
         decision = _real_accept(
             text,
@@ -240,6 +245,7 @@ def _tracked_accept_events() -> tuple[list[str], Callable[..., Acceptance]]:
             left_bounds=left_bounds,
             right_bounds=right_bounds,
             post_llm_verification=post_llm_verification,
+            protection=protection,
         )
         events.append("ACCEPTED" if decision.accepted else "REJECTED")
         return decision
@@ -270,8 +276,12 @@ def _injected_detect(
         mode: str = "local-context",
         threshold: int = 3,
         maximum: int = 4,
+        policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     ) -> list[Candidate]:
         calls.append((mode, maximum))
+        # The frozen historical detector carries no protection policy
+        # parameter; the runtime kwarg is accepted for signature
+        # compatibility and not forwarded (order 048-a R8 test double).
         _real_detect(
             text, corpus, intervals, mode=mode, threshold=threshold, maximum=maximum
         )

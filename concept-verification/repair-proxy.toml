@@ -83,13 +83,16 @@ reasoning_effort = "low"
 # stage: a structurally safe LLM local proposal is accepted even without
 # corpus support, under the fixed honest "accepted-llm-proposal" label
 # (never an independent-evidence claim; linguistic reliability may be
-# lower).  Every structural guard stays mandatory in both modes: exact
-# original spans, whole-token mapping, stale neighbors, protected
-# code/math/HTML/URLs/config, barriers, keep/wider/identity, control/
-# newline/markup, grapheme safety, lexical-unit shape and the fixed size
-# bounds.  The detector and its corpus eligibility are unchanged, the
-# flag is never sent to the reviewer, and applying a change needs a
-# restart (no hot reload).
+# lower).  Every structural guard stays in force in both modes, subject
+# to the [protection] switches below where a guard has its own switch:
+# the exact original spans, whole-token mapping and stale-neighbor
+# proofs follow exact_span_patch_integrity, the grapheme-safety guards
+# follow unicode_grapheme_safety, and protected machine content follows
+# its content key (or another enabled rule); the barriers,
+# keep/wider/identity, control/newline/markup, lexical-unit shape and
+# the fixed size bounds always remain.  The detector and its corpus
+# eligibility are unchanged, the flag is never sent to the reviewer,
+# and applying a change needs a restart (no hot reload).
 post_llm_verification = true
 
 # Reviewer instruction file (order 047-a).  The active reviewer
@@ -111,6 +114,89 @@ post_llm_verification = true
 # reason - an invalid explicit selection never falls back.  The file
 # is UTF-8 text; at most one terminal newline is file format, not
 # instruction.  Whatever the wording says, the machine protection
-# stays mandatory: the batch-v1 target framing, the raw-JSON-only
-# reply contract, the strict response schema, the exact original
-# spans/protection and every configured bound still apply.
+# stays in force: the batch-v1 target framing, the raw-JSON-only
+# reply contract, the strict response schema, the configured [review]
+# bounds, and the machine protection following the [protection]
+# switches (all true by default) still apply.
+
+
+# Repair and protection switches (order 048-a, exact booleans):
+# [repair] enabled is the global optional-repair bypass; the 24
+# [protection] keys gate their individual recognizers and proof stages.
+# Every key ships explicitly true and defaults true: an older external
+# TOML without these sections keeps the accepted all-guarantees
+# behavior.  Restart the proxy after editing (no hot reload).  Exact
+# booleans only: integers 0/1, strings, arrays, tables and
+# null-equivalents refuse startup with a fixed content-free reason, as
+# do unknown sections/keys.
+
+[repair]
+# false bypasses the optional repair entirely before any Pandoc, corpus,
+# detection or reviewer work (and needs no Pandoc qualification at
+# startup): the answer text is delivered unchanged with zero review
+# calls, while main generation/transport/failure/cancellation, the
+# mandatory defined-location logprobs removal and the automatic honest
+# llm_language_repair details in supported JSON/SSE are preserved.
+enabled = true
+
+[protection]
+# Residual machine-content recognizers: each key gates ONLY its own
+# recognizer before the protected-interval union, so turning one off
+# never subtracts a span another enabled rule still protects.
+urls = true
+paths = true
+relative_paths = true
+# Shell spans are independently controllable despite the legacy shared
+# "shell" reason label: commands gate whole shell command lines, flags
+# gate standalone option tokens (a --long flag keeps its value token).
+shell_commands = true
+shell_flags = true
+environment_variables = true
+identifiers = true
+uppercase_identifiers = true
+numbers_and_units = true
+# TeX delimiter spans and the proxy's conservative malformed-opener
+# addition (an unterminated \( or \[ protects to the end of its line)
+# are separately documented and separately switchable.
+tex_parentheses = true
+tex_brackets = true
+tex_environments = true
+unterminated_tex_parentheses = true
+unterminated_tex_brackets = true
+json_fragments = true
+config_fragments = true
+xml_fragments = true
+# Pandoc AST content grants: false permits the ordinary contents of the
+# named construct to be treated as granted prose while nested enabled
+# protection (code, links, tags, ...) still applies.
+quoted_text = true
+html_element_contents = true
+blockquotes = true
+# pandoc_parsing = false skips Pandoc resolution/capability check, the
+# subprocess and ALL AST-derived protection at startup AND repair (no
+# weaker-parser fallback): the WHOLE original answer is the candidate
+# text and only the still-enabled residual recognizers are subtracted
+# from it, so repair can still detect/review/correct ordinary words and
+# code-like words not protected by other enabled rules.  While parsing
+# is false the AST-only keys quoted_text, html_element_contents,
+# blockquotes and exact_source_mapping are inert: no Pandoc, no AST,
+# no effect.
+pandoc_parsing = true
+# false trusts syntactically usable numeric Pandoc positions without the
+# exact original-text / NFC provenance vetoes (coordinates must still
+# be within the original geometry); missing/unusable positions still
+# cannot address a region and are never invented.
+exact_source_mapping = true
+# false skips the grapheme-safety guards consistently through Pandoc
+# grants, detector target gates, batch preparation, individual and
+# composed acceptance and final patch application; other independent
+# lexical/UTF-8/encoding checks remain applicable.
+unicode_grapheme_safety = true
+# false skips the stale-target/exact-slice/whole-token/neighbor proofs,
+# the cross-batch selection identity/overlap checks, the composed
+# rebasing/mapping proof and the final patch/protected-slice
+# verification at their real phases (basic in-range code-point geometry,
+# the batch-v1 schema, word/phrase/size limits, enabled protected
+# barriers, corpus approval via post_llm_verification and truthful
+# metadata remain).
+exact_span_patch_integrity = true

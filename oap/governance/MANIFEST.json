@@ -1,6 +1,6 @@
 {
  "accepted_base": "UNRESOLVED until owner-reviewed baseline publication",
- "coding_bytes": 41338,
+ "coding_bytes": 41332,
  "coding_read_set": [
   "AGENTS.md",
   "oap/coding-instructions/AGENTS.md",
@@ -39,9 +39,9 @@
    "source": "ARCHITECTURE §16"
   },
   "A-CONFIG-01": {
-   "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained. Generator semantic review, not independent proof; UPDATED (046-a, 2026-11-30): re-stated against root ARCHITECTURE 2.7 under the pinned order's authorized current-source revision - targets_per_call default 20->1 (explicit owner steering 2026-11-30, one span per review call), ten-field policy with post_llm_verification exact bool default true (false skips ONLY the post-review corpus linguistic approval at the individual AND composed stage, ALL structural guards retained, fixed honest accepted-llm-proposal label, flag never on the wire); all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (047-a, 2026-11-30): re-stated against root ARCHITECTURE 2.8 under the pinned order's authorized current-source revision - active reviewer instruction moved from the Python literal into the shipped reviewer-prompt.txt default file with optional prompt_file external selection (absolute path honored, relative path against the selected TOML directory, omitted key keeps the shipped file even in older configurations), bounded UTF-8 startup snapshot shared by engine and reviewer, fixed content-free refusals including a missing shipped default, no baked-in instruction or fallback; all other conditions/IDs retained. Generator semantic review, not independent proof.",
+   "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained. Generator semantic review, not independent proof; UPDATED (046-a, 2026-11-30): re-stated against root ARCHITECTURE 2.7 under the pinned order's authorized current-source revision - targets_per_call default 20->1 (explicit owner steering 2026-11-30, one span per review call), ten-field policy with post_llm_verification exact bool default true (false skips ONLY the post-review corpus linguistic approval at the individual AND composed stage, ALL structural guards retained, fixed honest accepted-llm-proposal label, flag never on the wire); all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (047-a, 2026-11-30): re-stated against root ARCHITECTURE 2.8 under the pinned order's authorized current-source revision - active reviewer instruction moved from the Python literal into the shipped reviewer-prompt.txt default file with optional prompt_file external selection (absolute path honored, relative path against the selected TOML directory, omitted key keeps the shipped file even in older configurations), bounded UTF-8 startup snapshot shared by engine and reviewer, fixed content-free refusals including a missing shipped default, no baked-in instruction or fallback; all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (048-a, 2026-11-30): re-stated against root ARCHITECTURE 2.9 under the pinned order's authorized current-source revision - owner default/opt-outs qualification: one immutable TOML snapshot feeds both strict parsers ([review] and [repair]/[protection]); [repair] enabled and 24 [protection] exact-bool keys ship and default true (absent kept true), explicit false off exceptions per root section 7.1, guard clauses are all-true defaults. All other conditions/IDs retained. Generator semantic review, not independent proof.",
    "file": "ARCHITECTURE-for-agents.md",
-   "normative_obligation": "Prebind/model/corpus:snapshot immutable [review] once,CONCEPT_CONFIG else adjacent repair-proxy.toml;SAME policy engine/reviewer,no search/hotreload. prompt_file:nonblank str,absolute/relative TOML;omitted=shipped reviewer-prompt.txt. Read bounded UTF8 nonblank text,trim one final LF;no literal/fallback. Missing/unreadable/malformed/UTF8/blank/nonregular/oversize,unknown section/key/type/effort,nonpositive/nonfinite -> fixed secret-free prebind refusal. Ints reject bool;timeout number;post_llm_verification exactbool=true,false:A-ACCEPT-02,not wire. reasoning_effort=low -> reasoning.effort exact;none/minimal/low/medium/high/xhigh/max;backend-dependent,no downgrade/omit. Main reasoning/budgets,credential/endpoint/model/profile/auth env unchanged. Role: coding.",
+   "normative_obligation": "Prebind/model/corpus:once immutable TOML snapshot,CONCEPT_CONFIG else adjacent repair-proxy.toml;SAME policy engine/reviewer,no search/hotreload. prompt_file:nonblank str,absolute/relative TOML,omitted=shipped reviewer-prompt.txt;bounded UTF8 nonblank,trim one LF,no literal/fallback.Invalid files/schema/types/effort or nonpositive/nonfinite bounds => fixed secret-free refusal.Ints reject bool;timeout number;post_llm_verification exactbool=true,false skips corpus BOTH stages,never wire.reasoning.effort exact=low;none/minimal/low/medium/high/xhigh/max,backend-dependent,no downgrade/omit. [repair]enabled+[protection]24 keys(root§7):exactbool=true omitted too.Guard clauses:all-true defaults;off exceptions:root§7.Pandoc=false:no startup/parse,enabled residuals remain;AST flags inert.repair=false:zero optional work,metadata preserved.Main budgets/effort,credential/endpoint/model/profile/auth env unchanged. Role: coding.",
    "role_scope": "coding; other roles retain their own law",
    "source": "ARCHITECTURE §10"
   },
@@ -116,9 +116,9 @@
    "source": "ARCHITECTURE §12"
   },
   "A-PROTECT-01": {
-   "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained. Generator semantic review, not independent proof.",
+   "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (048-a, 2026-11-30): re-stated against root ARCHITECTURE 2.9 under the pinned order's authorized current-source revision - owner default/opt-outs qualification: every protection obligation is the all-true [protection]/[repair] default; explicit off exceptions now reference A-CONFIG-01/root section 7.1. Generator semantic review, not independent proof.",
    "file": "ARCHITECTURE-for-agents.md",
-   "normative_obligation": "Only supported assistant output_text editable;no recursive JSON-string repair.Never edit tools/functions/IDs/schemas/structured output/reasoning/images/binary.Protect prose-grant complement+machine residuals:code,URLs/destinations,emails,paths,commands,numbers/units,citations,quotations,HTML,equations,metadata,markers,breaks,escapes;keep full fragments starting protected syntax.Grants only through pinned Pandoc mapping:data-pos on positioned Div/Span or CodeBlock/Code/Link/Image/Header.Bare Str has no position:inherit only its single-Str wrapper Span position,with exact mapped leaf and grapheme-safe content/boundaries.Deny NFC-changed lines only;inconsistent document-wide NFC line decomposition fails globally.Unknown blocks denied by default.Nonzero exit/malformed JSON/missing blocks/byte-limit breach fails whole document unchanged;no retry/relocation/re-serialization.No n-gram adjacency across protected intervals. Role: coding.",
+   "normative_obligation": "Default:only supported assistant output_text editable,never recursive JSON strings/tools/functions/IDs/schemas/structured output/reasoning/images/binary. Protect prose-grant complement+machine residuals:code,URLs/destinations,emails,paths,commands,numbers/units,citations,quotes,HTML,math,metadata,markers,breaks,escapes;retain whole crossing fragments. Pinned Pandoc data-pos:Div/Span/CodeBlock/Code/Link/Image/Header;bare Str inherits only single-Str wrapper Span position.Exact leaf/grapheme proof;deny NFC-changed lines,globally inconsistent NFC lines fail.Unknown blocks denied.Nonzero exit/malformed JSON/missing blocks/byte-limit => whole original,no retry/search/render.No ngram adjacency across protections. Explicit off exceptions:A-CONFIG-01/root§7. Role: coding.",
    "role_scope": "coding; other roles retain their own law",
    "source": "ARCHITECTURE §§6–7"
   },
@@ -535,12 +535,12 @@
    "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
   },
   "ARCHITECTURE-for-agents.md": {
-   "bytes": 19996,
-   "sha256": "1383dfda58453352643c8f1139ace90132e07d57bcebb9db1cf187467c6fab01"
+   "bytes": 19990,
+   "sha256": "95605344eee1a785d4a6305143c4654f3d1a268451ecfd524c2938aec04ed377"
   },
   "ARCHITECTURE.md": {
-   "bytes": 90088,
-   "sha256": "2417f1880fb8c59323a16f6fbdd95e55674e750b77fa556771be8619e264e488"
+   "bytes": 95747,
+   "sha256": "1e45653db84d48344440fa569e1c5d8c1b44ceb8da27514a0f6916ee0fc68972"
   },
   "OAP-COMMUNICATION-coding-agent.md": {
    "bytes": 7270,
@@ -563,8 +563,8 @@
    "sha256": "db624bb41b34d8263bc5745083d86e7db5bb8907816cd8725871e7225eb6ce9d"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 76070,
-   "sha256": "55107d7129c4d9d9e7a0d31c051a8feb7012a762275ea8afb579849fbbfb43cc"
+   "bytes": 76958,
+   "sha256": "2fdb021a54484278d96d89e5cb1759ef355f08010695cbff063b609aecf90400"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,
@@ -598,7 +598,7 @@
  "layout_revision": "Owner-directed native migration and foreground-only coding dispatch, 2026-10-25",
  "schema_version": 1,
  "semantic_review": "Generator clause comparison recorded in DISTILLATION-MAP; not independent ICA",
- "strategic_core_bytes": 183014,
+ "strategic_core_bytes": 188673,
  "tokenizer": "UNMEASURED",
  "tokens": "UNMEASURED"
 }

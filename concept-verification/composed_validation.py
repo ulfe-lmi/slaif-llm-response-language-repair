@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from detector import Candidate, Token, tokenize
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval
 from qwen_client import Proposal
 from runtime_acceptance import accept
@@ -151,6 +152,7 @@ def _revalidate(
     intervals: Sequence[Interval],
     *,
     post_llm_verification: bool = True,
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> bool:
     """Re-run the actual acceptance checks for one record on the
     validation view - the original with the exact ``others`` edits
@@ -161,39 +163,86 @@ def _revalidate(
     re-enters the local evidence under its actual full token key (a
     prefix of the original slice is not an unchanged token), and a
     protected interval between the derived neighbor and the span still
-    bars the adjacency through the actual accept barrier check."""
+    bars the adjacency through the actual accept barrier check.
+    With ``exact_span_patch_integrity`` off (order 048-a, R6) the
+    rebased span is proved only by the basic in-range geometry; the
+    exact-slice equality and actual-token identity proofs are skipped
+    and the neighbors keep the record's original keys with the same
+    exact arithmetic rebasing (raw evidence, no token re-derivation).
+    """
     others_edits = [(item.start, item.end, item.replacement) for item in others]
     view, view_intervals = _compose_view(original, others_edits, intervals)
     shift = _shift(others_edits, record.start)
     start = record.start + shift
     end = record.end + shift
-    if not 0 <= start < end <= len(view) or view[start:end] != record.text:
-        # The prospective mapping for this record cannot be proved
-        # (order 027-a, requirement 6): the whole optional pass must
-        # abstain to the completed original.
+    if not 0 <= start < end <= len(view):
+        # The rebased span is out of range (order 027-a, requirement 6):
+        # the whole optional pass must abstain to the completed original.
         raise ComposedMappingError("validation mapping cannot be proved")
-    tokens = tokenize(view, view_intervals)
-    token_index = next(
-        (i for i, token in enumerate(tokens) if token.start == start), None
-    )
-    if token_index is None:
-        raise ComposedMappingError("validation mapping cannot be proved")
-    left: Token | None = tokens[token_index - 1] if token_index else None
-    right: Token | None = next(
-        (token for token in tokens[token_index + 1 :] if token.start >= end),
-        None,
-    )
+    if protection.exact_span_patch_integrity:
+        if view[start:end] != record.text:
+            # The prospective mapping for this record cannot be proved
+            # (order 027-a, requirement 6): the whole optional pass must
+            # abstain to the completed original.
+            raise ComposedMappingError("validation mapping cannot be proved")
+        tokens = tokenize(view, view_intervals)
+        token_index = next(
+            (i for i, token in enumerate(tokens) if token.start == start), None
+        )
+        if token_index is None:
+            raise ComposedMappingError("validation mapping cannot be proved")
+        left_token: Token | None = tokens[token_index - 1] if token_index else None
+        right_token: Token | None = next(
+            (token for token in tokens[token_index + 1 :] if token.start >= end),
+            None,
+        )
+        left = left_token.key if left_token is not None else None
+        right = right_token.key if right_token is not None else None
+        left_bounds = (
+            (left_token.start, left_token.end) if left_token is not None else None
+        )
+        right_bounds = (
+            (right_token.start, right_token.end) if right_token is not None else None
+        )
+    else:
+        # Integrity off (order 048-a, R6): the rebased span is taken at
+        # face value; neighbors keep the record's original keys with the
+        # same exact arithmetic rebasing (raw evidence, no token
+        # re-derivation proof).
+        left = record.left
+        right = record.right
+        left_bounds = (
+            (
+                record.left_bounds[0]
+                + _shift(others_edits, record.left_bounds[0]),
+                record.left_bounds[1]
+                + _shift(others_edits, record.left_bounds[1]),
+            )
+            if record.left_bounds is not None
+            else None
+        )
+        right_bounds = (
+            (
+                record.right_bounds[0]
+                + _shift(others_edits, record.right_bounds[0]),
+                record.right_bounds[1]
+                + _shift(others_edits, record.right_bounds[1]),
+            )
+            if record.right_bounds is not None
+            else None
+        )
     decision = accept(
         view,
         Candidate(start, end, record.text, 0.0, {}),
         Proposal(False, record.replacement, False),
         corpus,
         view_intervals,
-        left=left.key if left is not None else None,
-        right=right.key if right is not None else None,
-        left_bounds=(left.start, left.end) if left is not None else None,
-        right_bounds=(right.start, right.end) if right is not None else None,
+        left=left,
+        right=right,
+        left_bounds=left_bounds,
+        right_bounds=right_bounds,
         post_llm_verification=post_llm_verification,
+        protection=protection,
     )
     return decision.accepted
 
@@ -205,6 +254,7 @@ def validate_composed(
     intervals: Sequence[Interval],
     *,
     post_llm_verification: bool = True,
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> frozenset[int]:
     """Return the indices of the records that survive composed-result
     validation (order 027-a, requirements 3-5).
@@ -243,6 +293,14 @@ def validate_composed(
     vetoes while retaining ALL mapping/rebasing/stale-neighbor/barrier/
     protection/whole-token proof and the combined exact patch
     validation (this function is never skipped).
+
+    ``protection`` (order 048-a, R5/R6) propagates to every
+    revalidation: ``unicode_grapheme_safety`` gates the replacement
+    grapheme guard inside accept, and
+    ``exact_span_patch_integrity`` gates the rebased exact-slice /
+    actual-token mapping proof (the in-range geometry, the conflict
+    grouping, the barriers and the corpus stage governed by
+    ``post_llm_verification`` always remain).
     """
     current = list(range(len(records)))
     while True:
@@ -258,6 +316,7 @@ def validate_composed(
                     corpus,
                     intervals,
                     post_llm_verification=post_llm_verification,
+                    protection=protection,
                 ):
                     intact = False
                     break

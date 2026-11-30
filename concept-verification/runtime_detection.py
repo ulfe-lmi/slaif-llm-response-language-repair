@@ -80,6 +80,7 @@ import unicodedata
 
 from detector import Candidate, Token, _evidence, tokenize
 from pandoc_protection import grapheme_boundary_sensitive
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval
 from runtime_acceptance import is_lexical_unit
 
@@ -104,7 +105,12 @@ def _horizontal_gap(gap: str) -> bool:
     return all(char in _HORIZONTAL_GAP for char in gap)
 
 
-def _maximal_original_boundary(text: str, start: int, end: int) -> bool:
+def _maximal_original_boundary(
+    text: str,
+    start: int,
+    end: int,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> bool:
     """True iff the token is not a fragment of a larger machine source
     unit (order 029-b, R1; A R2): the source character adjoining the
     token on either side (when present) must not be a digit, an
@@ -112,9 +118,13 @@ def _maximal_original_boundary(text: str, start: int, end: int) -> bool:
     ZWNJ, variation selector, regional indicator, emoji modifier,
     NEL/LS/PS, NUL, VT, FF - frozen
     ``grapheme_boundary_sensitive``), a format character (Cf) or any
-    other unsafe control character.  Ordinary prose boundaries stay
-    eligible: ASCII space and tab plus the proven line/column
-    terminators LF and CR form their own graphemes."""
+    other unsafe control character.  The Unicode-specific joining
+    guards (the frozen ``grapheme_boundary_sensitive`` test, format
+    characters and unsafe control characters) are gated by
+    ``unicode_grapheme_safety`` (order 048-a, R5); the independent
+    digit and underscore boundaries always remain.  Ordinary prose
+    boundaries stay eligible: ASCII space and tab plus the proven
+    line/column terminators LF and CR form their own graphemes."""
     for position in (start - 1, end):
         if 0 <= position < len(text):
             char = text[position]
@@ -122,15 +132,24 @@ def _maximal_original_boundary(text: str, start: int, end: int) -> bool:
             if (
                 char.isdigit()
                 or char == "_"
-                or grapheme_boundary_sensitive(char)
-                or category == "Cf"
-                or (category == "Cc" and char not in _ORDINARY_WHITESPACE)
+                or (
+                    policy.unicode_grapheme_safety
+                    and (
+                        grapheme_boundary_sensitive(char)
+                        or category == "Cf"
+                        or (category == "Cc" and char not in _ORDINARY_WHITESPACE)
+                    )
+                )
             ):
                 return False
     return True
 
 
-def _target_unit(text: str, token: Token) -> bool:
+def _target_unit(
+    text: str,
+    token: Token,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> bool:
     """The shared lexical / maximal-original / grapheme gate applied
     before ANY target assignment (order 029-b, R1/R2): the token must
     be one frozen lexical unit and not a fragment of a larger machine
@@ -138,7 +157,7 @@ def _target_unit(text: str, token: Token) -> bool:
     sequence; they are simply never assigned as targets or context
     support."""
     return is_lexical_unit(token.text) and _maximal_original_boundary(
-        text, token.start, token.end
+        text, token.start, token.end, policy
     )
 
 
@@ -171,6 +190,7 @@ def _word_alarm(
     evidence: dict[str, object],
     all_evidence: list[dict[str, object]],
     threshold: int,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> bool:
     """The fixed-anchor local-context word alarm (order 029-b, R2).
 
@@ -189,7 +209,7 @@ def _word_alarm(
         if (
             not is_lexical_unit(unit.text)
             or unit.text != unit.text.casefold()
-            or not _maximal_original_boundary(text, unit.start, unit.end)
+            or not _maximal_original_boundary(text, unit.start, unit.end, policy)
         ):
             return False
     if not _known_above(all_evidence[index - 1]["unigram"], threshold):
@@ -307,6 +327,7 @@ def detect(
     mode: str = "local-context",
     threshold: int = 3,
     maximum: int = 4,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> list[Candidate]:
     """Source-compatible runtime detection (order 029-b).
 
@@ -352,7 +373,7 @@ def detect(
         # larger machine source unit is never a target, and an
         # ineligible unit must not consume the cap or obscure an
         # eligible one.
-        if not _target_unit(text, token):
+        if not _target_unit(text, token, policy):
             continue
         candidates.append(
             Candidate(token.start, token.end, token.text, round(score, 6), evidence)
@@ -363,7 +384,8 @@ def detect(
             for index in range(len(tokens))
             if 0 < index < len(tokens) - 1
             and _word_alarm(
-                text, tokens, index, all_evidence[index], all_evidence, threshold
+                text, tokens, index, all_evidence[index], all_evidence, threshold,
+                policy,
             )
         ]
         candidates.extend(_group_candidates(text, tokens, alarm_indices, all_evidence))

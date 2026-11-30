@@ -27,6 +27,7 @@ from config import (
     REVIEW_BATCH_VERSION,
 )
 from pandoc_protection import grapheme_boundary_sensitive, grapheme_sensitive
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from responses_contract import strict_reviewer_usage
 from review_policy import DEFAULT_POLICY, ReviewPolicy
 
@@ -145,6 +146,7 @@ def prepare_targets(
     protected: tuple[tuple[int, int], ...],
     policy: ReviewPolicy = DEFAULT_POLICY,
     id_offset: int = 0,
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> tuple[BatchTarget, ...] | None:
     """Prepare at most ``policy.targets_per_call`` bounded targets.
 
@@ -175,20 +177,29 @@ def prepare_targets(
         if start < 0 or start >= end or end > length:
             return None
         # Exact original-slice equality: a stale occurrence is never
-        # relocated with first-substring matching.
-        if text[start:end] != target_text:
+        # relocated with first-substring matching (gated by
+        # ``exact_span_patch_integrity``, order 048-a, R6).
+        if (
+            protection.exact_span_patch_integrity
+            and text[start:end] != target_text
+        ):
             return None
         if end - start > REVIEW_BATCH_MAX_TARGET_CODEPOINTS:
             return None
-        if any(grapheme_sensitive(char) for char in target_text):
-            return None
-        before = text[start - 1] if start > 0 else ""
-        after = text[end] if end < length else ""
-        if (before and grapheme_boundary_sensitive(before)) or (
-            after and grapheme_boundary_sensitive(after)
+        if protection.unicode_grapheme_safety:
+            if any(grapheme_sensitive(char) for char in target_text):
+                return None
+            before = text[start - 1] if start > 0 else ""
+            after = text[end] if end < length else ""
+            if (before and grapheme_boundary_sensitive(before)) or (
+                after and grapheme_boundary_sensitive(after)
+            ):
+                return None
+        if (
+            protection.exact_span_patch_integrity
+            and previous_end is not None
+            and start < previous_end
         ):
-            return None
-        if previous_end is not None and start < previous_end:
             return None
         if any(not (end <= item_start or item_end <= start) for item_start, item_end in protected):
             return None

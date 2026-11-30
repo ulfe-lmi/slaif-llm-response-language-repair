@@ -66,6 +66,10 @@ from config import (  # noqa: E402
 )
 from detector import Candidate, detect  # noqa: E402
 from pandoc_protection import PandocSpec  # noqa: E402
+from protection_policy import (  # noqa: E402
+    DEFAULT_PROTECTION_POLICY,
+    ProtectionPolicy,
+)
 from protected import Interval  # noqa: E402
 from proxy import RepairEngine, transform_sse  # noqa: E402
 from qwen_client import ResponsesReviewer, ReviewerError  # noqa: E402
@@ -972,8 +976,14 @@ class EngineBatchTests(unittest.TestCase):
         )
 
     def test_stale_candidate_returns_original_without_calls(self) -> None:
-        def stale_detect(text: str, corpus: object, intervals: object,
-                         mode: str = "local-context", maximum: int = 4) -> list[Candidate]:
+        def stale_detect(
+            text: str,
+            corpus: object,
+            intervals: object,
+            mode: str = "local-context",
+            maximum: int = 4,
+            policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+        ) -> list[Candidate]:
             start = text.index("presenetliv")
             return [Candidate(start, start + 10, "presenetliv", 1.0, {})]
 
@@ -1001,8 +1011,17 @@ class EngineBatchTests(unittest.TestCase):
         # start matches no token: the whole selection is invalid/stale, so
         # the answer returns the completed original with zero calls instead
         # of reviewing the valid subset (order 014-a, requirement 2).
-        def mixed_detect(text: str, corpus: Corpus, intervals: list[Interval] | None,
-                         mode: str = "local-context", maximum: int = 4) -> list[Candidate]:
+        def mixed_detect(
+            text: str,
+            corpus: Corpus,
+            intervals: list[Interval] | None,
+            mode: str = "local-context",
+            maximum: int = 4,
+            policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+        ) -> list[Candidate]:
+            # The frozen historical detector carries no protection policy
+            # parameter; the runtime kwarg is accepted for signature
+            # compatibility and not forwarded (order 048-a R8 test double).
             real = detect(text, corpus, intervals, mode=mode, maximum=maximum)
             return [
                 *real,

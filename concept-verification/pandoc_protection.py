@@ -66,6 +66,7 @@ from config import (
     PANDOC_VERSION,
     PANDOC_WRITER,
 )
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 
 if TYPE_CHECKING:
     from io import BufferedIOBase
@@ -530,11 +531,16 @@ def parse_document(spec: PandocSpec, text: str) -> dict[str, object]:
     return document
 
 
-def _nfc_lines(text: str) -> tuple[list[str], list[bool]]:
+def _nfc_lines(
+    text: str, verify_decomposition: bool = True
+) -> tuple[list[str], list[bool]]:
     lines = text.split("\n")
     nfc_lines = [unicodedata.normalize("NFC", line) for line in lines]
     stable = [nfc == raw for raw, nfc in zip(lines, nfc_lines, strict=True)]
-    if "\n".join(nfc_lines) != unicodedata.normalize("NFC", text):
+    if (
+        verify_decomposition
+        and "\n".join(nfc_lines) != unicodedata.normalize("NFC", text)
+    ):
         raise PandocStartupError(REASON_MAP_INTEGRITY, "NFC line decomposition")
     return nfc_lines, stable
 
@@ -635,17 +641,32 @@ class _PendingNote:
 
 
 class _Document:
-    def __init__(self, text: str) -> None:
+    def __init__(
+        self,
+        text: str,
+        policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+    ) -> None:
+        self.policy = policy
         self.text = text
         self.lines = text.split("\n")
         self.line_count = len(self.lines)
-        self.nfc_lines, self.stable = _nfc_lines(text)
+        self.nfc_lines, self.stable = _nfc_lines(
+            text, verify_decomposition=policy.exact_source_mapping
+        )
         self.line_starts: list[int] = []
         start = 0
         for line in self.lines:
             self.line_starts.append(start)
             start += len(line) + 1
-        self.columns = [_line_columns(nfc) for nfc in self.nfc_lines]
+        if policy.exact_source_mapping:
+            self.columns = [_line_columns(nfc) for nfc in self.nfc_lines]
+        else:
+            # Mapping off (order 048-a, R4): the reader's numeric
+            # positions are decoded against the RAW original line
+            # columns, so a decoded offset is always within the original
+            # document; a column beyond the raw line width is simply
+            # unmappable.  The default NFC-proof geometry is unchanged.
+            self.columns = [_line_columns(line) for line in self.lines]
         self.granted: list[tuple[int, int]] = []
         self.candidates: list[tuple[int, int]] = []
         self.glue_candidates: list[
@@ -689,7 +710,10 @@ class _Document:
             # Grant candidates never span lines; multi-line positions belong
             # to containers and are never granted.
             return None
-        if not self.stable[start_line - 1]:
+        if (
+            self.policy.exact_source_mapping
+            and not self.stable[start_line - 1]
+        ):
             # Non-NFC line: conservative abstention for this line.
             return None
         offsets = self.columns[start_line - 1]
@@ -723,7 +747,10 @@ class _Document:
         if end_line == self.line_count + 1 and end_col != 1:
             return None
         checked_end = end_line if end_line <= self.line_count else self.line_count
-        if not all(self.stable[i] for i in range(start_line - 1, checked_end)):
+        if (
+            self.policy.exact_source_mapping
+            and not all(self.stable[i] for i in range(start_line - 1, checked_end))
+        ):
             return None
         offsets = self.columns[start_line - 1]
         if start_col not in offsets:
@@ -769,7 +796,7 @@ class _Document:
         line, col, _end_line, _end_col = parsed
         if line > self.line_count:
             return None
-        if not self.stable[line - 1]:
+        if self.policy.exact_source_mapping and not self.stable[line - 1]:
             # Non-NFC original line: normalized columns do not prove an
             # original offset; keep the extent unproved (fail-closed).
             return None
@@ -1164,9 +1191,10 @@ def _walk_inlines(document: _Document, inlines: list[dict[str, object]]) -> None
             action, name = _raw_tag_info(leaf.raw_content)
             if action in ("open", "close") and name is not None:
                 span = document.map_span(leaf.position) if leaf.position else None
-                _record_event(
-                    document, leaf.position, "html-" + action, name, span
-                )
+                if document.policy.html_element_contents:
+                    _record_event(
+                        document, leaf.position, "html-" + action, name, span
+                    )
             continue
         if leaf.kind != "str" or leaf.content is None:
             continue
@@ -1209,18 +1237,21 @@ def _walk_inlines(document: _Document, inlines: list[dict[str, object]]) -> None
                         and original[0] == "\\"
                         and original[1] == content
                     ):
-                        _record_event(
-                            document, leaf.position, "quote-escaped", content, span
-                        )
+                        if document.policy.quoted_text:
+                            _record_event(
+                                document, leaf.position, "quote-escaped", content, span
+                            )
                     elif len(original) > 1 and original.startswith("&"):
-                        _record_event(
-                            document, leaf.position, "quote-entity", content, span
-                        )
+                        if document.policy.quoted_text:
+                            _record_event(
+                                document, leaf.position, "quote-entity", content, span
+                            )
                     continue
                 if not in_word:
-                    _record_event(
-                        document, leaf.position, "quote-literal", content, span
-                    )
+                    if document.policy.quoted_text:
+                        _record_event(
+                            document, leaf.position, "quote-literal", content, span
+                        )
                     continue
                 # In-word literal apostrophe (ordinary punctuation): the
                 # normal candidate path below.
@@ -1228,7 +1259,8 @@ def _walk_inlines(document: _Document, inlines: list[dict[str, object]]) -> None
                 # Unproved marker position: never granted; the extent is
                 # unproved, so the event keeps traversal order
                 # (fail-closed placement).
-                _record_event(document, leaf.position, "quote-literal", content, None)
+                if document.policy.quoted_text:
+                    _record_event(document, leaf.position, "quote-literal", content, None)
                 continue
         if leaf.position is None:
             continue
@@ -1237,19 +1269,20 @@ def _walk_inlines(document: _Document, inlines: list[dict[str, object]]) -> None
             continue
         start, end = span
         original = document.text[start:end]
-        if original != leaf.content:
+        if document.policy.exact_source_mapping and original != leaf.content:
             continue
-        if any(grapheme_sensitive(char) for char in original):
-            continue
-        # Unproved boundary: a grapheme-sensitive neighbor would be split
-        # by an edit replacing exactly this slice.
-        before = document.text[start - 1] if start > 0 else ""
-        after = document.text[end] if end < len(document.text) else ""
-        if (
-            (before and grapheme_boundary_sensitive(before))
-            or (after and grapheme_boundary_sensitive(after))
-        ):
-            continue
+        if document.policy.unicode_grapheme_safety:
+            if any(grapheme_sensitive(char) for char in original):
+                continue
+            # Unproved boundary: a grapheme-sensitive neighbor would be
+            # split by an edit replacing exactly this slice.
+            before = document.text[start - 1] if start > 0 else ""
+            after = document.text[end] if end < len(document.text) else ""
+            if (
+                (before and grapheme_boundary_sensitive(before))
+                or (after and grapheme_boundary_sensitive(after))
+            ):
+                continue
         leaf.span = (start, end)
         leaf.granted = True
         document.candidates.append((start, end))
@@ -1382,6 +1415,13 @@ def _walk_blocks(
             _walk_inlines(document, content)
             continue
         if tag == "BlockQuote" and isinstance(content, list):
+            if not document.policy.blockquotes:
+                # Switch off: the BlockQuote structure no longer denies
+                # its content in full; the content is walked normally and
+                # every remaining enabled rule still applies (order 048-a,
+                # R2).  No denial region and no extent proof is recorded.
+                _walk_blocks(document, content)
+                continue
             # A complete Pandoc BlockQuote structure - lazy continuation
             # and nesting included (the pinned reader folds a following
             # unmarked line into the same BlockQuote node) - is denied in
@@ -1446,8 +1486,20 @@ def _walk_blocks(
         continue
 
 
-def protect_with_pandoc(spec: PandocSpec, text: str) -> ProtectionOutcome:
+def protect_with_pandoc(
+    spec: PandocSpec | None,
+    text: str,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> ProtectionOutcome:
     """Run the mandatory structural protection; fail closed on any surprise."""
+    if not policy.pandoc_parsing:
+        # Pandoc parsing disabled (order 048-a, R3): the whole original is
+        # the candidate text (granted 0..len); only the still-enabled
+        # residual recognizers are subtracted downstream by
+        # compose_protection.  No spec resolution, input bound,
+        # normalization or subprocess runs; ``spec`` is unused in this
+        # mode (the caller skips qualification and resolution).
+        return ProtectionOutcome(True, None, granted=((0, len(text)),))
     # The declared input bound is enforced before per-codepoint map
     # allocation, normalization, and the Pandoc subprocess (requirement 8
     # bounded resources): an oversized completed answer must fail closed
@@ -1457,7 +1509,7 @@ def protect_with_pandoc(spec: PandocSpec, text: str) -> ProtectionOutcome:
         return ProtectionOutcome(
             False, REASON_INPUT_TOO_LARGE, detail=str(len(encoded))
         )
-    document = _Document(text)
+    document = _Document(text, policy)
     try:
         parsed = parse_document(spec, text)
     except PandocStartupError as exc:
@@ -1479,6 +1531,7 @@ def compose_protection(
     text: str,
     outcome: ProtectionOutcome,
     tool_arguments: tuple[str, ...] = (),
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
 ) -> list[Interval]:
     """Protected intervals = complement of granted prose + residual machine.
 
@@ -1500,7 +1553,7 @@ def compose_protection(
         cursor = end
     if cursor < length:
         protected.append(Interval(cursor, length, "pandoc-structure"))
-    for interval in residual_intervals(text, tool_arguments):
+    for interval in residual_intervals(text, tool_arguments, policy):
         if any(interval.start < end and interval.end > start for start, end in outcome.granted):
             protected.append(interval)
     merged: list[Interval] = []

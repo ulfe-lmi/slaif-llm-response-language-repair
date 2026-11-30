@@ -2180,3 +2180,276 @@ class NoPulldownProofTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProtectionSwitchResidualTests(unittest.TestCase):
+    """Order 048-a R2: each content key gates ONLY its own residual
+    recognizer before the protected-interval union, at the real runtime
+    boundary (``residual_intervals``); a false content rule never
+    subtracts a span another enabled rule still protects."""
+
+    # (key, text, reason token that must exist all-true and vanish
+    # when the key is the only disabled switch).
+    TABLE = (
+        ("urls", "glej https://example.com/a sedaj", "url"),
+        ("paths", "pot /usr/local/bin/x sedaj", "path"),
+        ("relative_paths", "glej docs/notes.md sedaj", "relative-path"),
+        ("shell_commands", "$ git commit", "shell"),
+        ("shell_flags", "--verbose sedaj", "shell"),
+        ("environment_variables", "glej ${HOME} sedaj", "env-var"),
+        ("identifiers", "glej foo_bar sedaj", "identifier"),
+        ("uppercase_identifiers", "glej ABC sedaj", "upper-identifier"),
+        ("numbers_and_units", "glej 42 sedaj", "number"),
+        ("tex_parentheses", r"glej \(x^2\) sedaj", "tex-paren"),
+        ("tex_brackets", r"glej \[0, 1\] sedaj", "tex-bracket"),
+        ("tex_environments", r"glej \begin{equation} a \end{equation} sedaj", "tex-env"),
+        ("unterminated_tex_parentheses", r"glej \(y+1 sedaj", "tex-paren"),
+        ("unterminated_tex_brackets", r"glej \[y+1 sedaj", "tex-bracket"),
+        ("json_fragments", r'glej {"a": 1} sedaj', "bare-json"),
+        ("config_fragments", "[general]\na = 1", "config"),
+        ("xml_fragments", "glej <x:y/> sedaj", "xml-fragment"),
+    )
+
+    def test_each_content_key_gates_its_own_recognizer(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+        from protection_residuals import residual_intervals
+
+        for key, text, token in self.TABLE:
+            on = residual_intervals(text)
+            self.assertTrue(
+                any(token in iv.reason.split("+") for iv in on),
+                f"{key}: all-true text must carry the {token} span: {on}",
+            )
+            off = residual_intervals(
+                text, policy=replace(DEFAULT_PROTECTION_POLICY, **{key: False})
+            )
+            self.assertFalse(
+                any(token in iv.reason.split("+") for iv in off),
+                f"{key}: disabling only this key must drop the {token} span: {off}",
+            )
+
+    def test_disabled_rule_never_subtracts_another_enabled_rule(self) -> None:
+        # Overlap case: the URL text also matches the path and
+        # relative-path recognizers; turning urls off must keep that
+        # other enabled protection intact.
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+        from protection_residuals import residual_intervals
+
+        text = "glej https://example.com/a sedaj"
+        on = residual_intervals(text)
+        self.assertEqual(
+            [(iv.start, iv.end) for iv in on], [(5, 26)]
+        )
+        self.assertIn("url", on[0].reason.split("+"))
+        from dataclasses import replace
+
+        off = residual_intervals(
+            text, policy=replace(DEFAULT_PROTECTION_POLICY, urls=False)
+        )
+        self.assertEqual([(iv.start, iv.end) for iv in off], [(11, 26)])
+        self.assertIn("path", off[0].reason.split("+"))
+
+    def test_shell_commands_and_flags_are_independent(self) -> None:
+        # Despite the legacy shared "shell" reason label: a command line
+        # with a standalone flag - commands off keeps the flag span,
+        # flags off keeps the line span.
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+        from protection_residuals import residual_intervals
+
+        text = "$ git commit -m msg"
+        on = residual_intervals(text)
+        self.assertEqual([(iv.start, iv.end) for iv in on], [(0, 19)])
+        commands_off = residual_intervals(
+            text,
+            policy=replace(DEFAULT_PROTECTION_POLICY, shell_commands=False),
+        )
+        self.assertEqual(
+            [(iv.start, iv.end, iv.reason) for iv in commands_off], [(13, 15, "shell")]
+        )
+        flags_off = residual_intervals(
+            text, policy=replace(DEFAULT_PROTECTION_POLICY, shell_flags=False)
+        )
+        self.assertEqual(
+            [(iv.start, iv.end, iv.reason) for iv in flags_off], [(0, 19, "shell")]
+        )
+
+    def test_tex_delimiter_and_unterminated_flags_are_independent(self) -> None:
+        # A closed \(...\) span plus an unterminated \( opener in one
+        # text: each flag drops only its own effect.  The disabled
+        # malformed-opener rule is never retained through the inherited
+        # frozen helper.
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+        from protection_residuals import residual_intervals
+
+        text = r"glej \(x^2\) h \(y+1 sedaj"
+
+        def classes(items):
+            return sorted(
+                {cls for iv in items for cls in iv.reason.split("+")}
+            )
+
+        on = classes(residual_intervals(text))
+        self.assertIn("tex-paren", on)
+        closed_off = classes(
+            residual_intervals(
+                text,
+                policy=replace(
+                    DEFAULT_PROTECTION_POLICY,
+                    tex_parentheses=False,
+                    unterminated_tex_parentheses=False,
+                ),
+            )
+        )
+        self.assertNotIn("tex-paren", closed_off)
+        self.assertNotIn("tex-unterm-paren", closed_off)
+        only_closed = classes(
+            residual_intervals(
+                text,
+                policy=replace(
+                    DEFAULT_PROTECTION_POLICY, unterminated_tex_parentheses=False
+                ),
+            )
+        )
+        self.assertIn("tex-paren", only_closed)  # closed span survives
+        self.assertNotIn("tex-unterm-paren", only_closed)
+        only_unterm_items = residual_intervals(
+            text,
+            policy=replace(
+                DEFAULT_PROTECTION_POLICY, tex_parentheses=False
+            ),
+        )
+        # The disabled closed delimiter drops only the closed region
+        # 5:12; the malformed opener stays protected through 15:26,
+        # inheriting the frozen tex-paren label alongside
+        # tex-unterm-paren.
+        self.assertFalse(
+            any(iv.start <= 5 and 12 <= iv.end for iv in only_unterm_items),
+            only_unterm_items,
+        )
+        self.assertTrue(
+            any(iv.start <= 15 and 26 <= iv.end for iv in only_unterm_items),
+            only_unterm_items,
+        )
+        self.assertIn("tex-unterm-paren", classes(only_unterm_items))
+
+
+class ProtectionSwitchMapperTests(unittest.TestCase):
+    """Order 048-a R4/R5: mapping-off trusts usable in-range numeric
+    positions against the RAW original geometry; grapheme-off lifts the
+    grant-loop joining guards; the AST content keys gate their named
+    constructs.  The default NFC-proof path is unchanged."""
+
+    def setUp(self) -> None:
+        self.spec = resolve_pandoc_spec()
+
+    def _protected(self, text, policy=None):
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        policy = policy or DEFAULT_PROTECTION_POLICY
+        outcome = protect_with_pandoc(self.spec, text, policy)
+        self.assertTrue(outcome.ok, outcome.reason)
+        return compose_protection(text, outcome, (), policy)
+
+    def _covered(self, intervals, start: int, end: int) -> bool:
+        return any(iv.start <= start and end <= iv.end for iv in intervals)
+
+    def test_mapping_off_decodes_raw_original_geometry(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        policy = replace(
+            DEFAULT_PROTECTION_POLICY,
+            exact_source_mapping=False,
+            unicode_grapheme_safety=False,
+        )
+        # Raw 2 code points whose NFC line is 3: the normalized column 4
+        # is outside the original and must stay unmappable, while in-range
+        # columns decode against the raw line.
+        text = "\u0344x"
+        off = pandoc_protection._Document(text, policy)
+        self.assertEqual(len(off.map_span("1:1-1:4")) if off.map_span("1:1-1:4") else None, None)
+        self.assertIsNone(off.map_span("1:1-1:4"))
+        self.assertEqual(off.map_span("1:1-1:2"), (0, 1))
+        self.assertEqual(off.map_span("1:1-1:3"), (0, 2))
+        self.assertEqual(off._segment_offset("1:2-1:2"), 1)
+        self.assertIsNone(off._segment_offset("1:4-1:4"))
+        # Default mode still abstains on the unstable line.
+        default = pandoc_protection._Document(text, DEFAULT_PROTECTION_POLICY)
+        self.assertIsNone(default.map_span("1:1-1:2"))
+        # A stable line decodes identically in both modes.
+        stable = "Besedilo"
+        off_s = pandoc_protection._Document(stable, policy)
+        def_s = pandoc_protection._Document(stable, DEFAULT_PROTECTION_POLICY)
+        for value in ("1:1-1:3", "1:5-1:8"):
+            self.assertEqual(off_s.map_span(value), def_s.map_span(value))
+
+    def test_grapheme_off_grants_a_combining_word(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        text = "Besed\u0301a presenetliv."
+        on = self._protected(text)
+        self.assertTrue(self._covered(on, 0, 8))  # whole word protected
+        off = self._protected(
+            text, replace(DEFAULT_PROTECTION_POLICY, unicode_grapheme_safety=False)
+        )
+        self.assertFalse(self._covered(off, 0, 8))  # word becomes granted prose
+
+    def test_quoted_text_off_permits_quoted_content(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        text = 'Beseda "citat" sedaj.'
+        on = self._protected(text)
+        self.assertTrue(self._covered(on, 6, 15))  # markers + content protected
+        off = self._protected(
+            text, replace(DEFAULT_PROTECTION_POLICY, quoted_text=False)
+        )
+        # Markers stay protected; the ordinary quoted content is granted.
+        self.assertTrue(self._covered(off, 6, 8))
+        self.assertFalse(self._covered(off, 8, 13))
+        self.assertTrue(self._covered(off, 13, 15))
+
+    def test_html_element_contents_off_permits_tag_content(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        text = "<b>beseda</b> sedaj."
+        on = self._protected(text)
+        self.assertTrue(self._covered(on, 0, 14))  # tags + content protected
+        off = self._protected(
+            text, replace(DEFAULT_PROTECTION_POLICY, html_element_contents=False)
+        )
+        # The Pandoc-recognized tag bytes stay denied; the ordinary
+        # content between them is granted.
+        self.assertTrue(self._covered(off, 0, 3))
+        self.assertFalse(self._covered(off, 3, 9))
+        self.assertTrue(self._covered(off, 9, 14))
+
+    def test_blockquotes_off_walks_the_quote_content(self) -> None:
+        from dataclasses import replace
+
+        from protection_policy import DEFAULT_PROTECTION_POLICY
+
+        text = "prolog\n\n> citat z besedo\n\nepilog"
+        on = self._protected(text)
+        self.assertTrue(self._covered(on, 10, 24))  # quote content protected
+        off = self._protected(
+            text,
+            replace(
+                DEFAULT_PROTECTION_POLICY,
+                blockquotes=False,
+                shell_commands=False,  # the "> " line would otherwise match the shell rule
+            ),
+        )
+        self.assertFalse(self._covered(off, 10, 24))  # content becomes granted
