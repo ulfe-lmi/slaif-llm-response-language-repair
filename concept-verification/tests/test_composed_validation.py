@@ -646,7 +646,14 @@ class ComposedEngineTests(unittest.TestCase):
         detect_calls, fake_detect = _injected_detect((a, b))
         events, tracked_accept = _tracked_accept_events()
         reviewer = _SpecReviewer({"wone wtwo": "one", "wthree wfour": "two"})
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        # Explicit two-target fixture policy (order 046-b D0): this
+        # multi-word conflict proof needs BOTH adjacent candidates
+        # selected in the one batch, so the intended legacy evidence
+        # is pinned explicitly (the actual one-span runtime default
+        # is proven separately by OneTargetDefaultTests).
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_TWO_TARGET_POLICY
+        )
         with (
             mock.patch.object(proxy, "detect", fake_detect),
             mock.patch.object(proxy, "accept", tracked_accept),
@@ -657,11 +664,10 @@ class ComposedEngineTests(unittest.TestCase):
         self.assertEqual(repaired, "to wone wtwo wthree wfour je")
         self.assertEqual(events, ["ACCEPTED", "ACCEPTED"])
         self.assertEqual(reviewer.calls, 1)
-        # Selection maximum B*T at B=1 with the current default
-        # targets_per_call=1 (owner steering 2026-11-30, recorded
-        # under order 046-a; was 20 since order 045-b): this records
-        # the detector selection maximum, not a corpus-query row limit.
-        self.assertEqual(detect_calls, [("local-context", 1)])
+        # Selection maximum B*T at B=1 with the explicit
+        # _TWO_TARGET_POLICY (targets_per_call=2): this records the
+        # detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 2)])
         [detail] = details
         self.assertEqual(detail["replacements"], [])
         self._assert_all(detail, COMPOSED_REJECTED)
@@ -840,11 +846,10 @@ class MappingBoundaryTests(unittest.TestCase):
             engine.begin_request()
             repaired = engine.repair("to wone wtwo wthree wfour je")
         self.assertEqual(repaired, "to wone wtwo wthree wfour je")
-        # Selection maximum B*T at B=1 with the current default
-        # targets_per_call=1 (owner steering 2026-11-30, recorded
-        # under order 046-a; was 20 since order 045-b): this records
-        # the detector selection maximum, not a corpus-query row limit.
-        self.assertEqual(detect_calls, [("local-context", 1)])
+        # Selection maximum B*T at B=1 with the explicit
+        # _TWO_TARGET_POLICY (targets_per_call=2): this records the
+        # detector selection maximum, not a corpus-query row limit.
+        self.assertEqual(detect_calls, [("local-context", 2)])
         [corpus] = captured
         # The exact sequence of every ngram query actually executed:
         # the detector's per-token evidence (14), the two individual
