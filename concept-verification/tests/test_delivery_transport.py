@@ -2350,10 +2350,14 @@ class DeliveryChainTests(unittest.TestCase):
         # off (JSON and delayed-SSE variants).
         for stream in (False, True):
             with self.subTest(stream=stream):
+                # Legacy delayed-main two-target fixture (order 046-e):
+                # the scripted t0+t1 review batch needs the documented
+                # explicit policy; the shared harness default stays T1.
                 harness = _DeliveryHarness(
                     delivery_timeout=1.0,
                     client_timeout=30.0,
                     main_handler=_DelayedSseMain if stream else _DelayedMain,
+                    policy=TWO_TARGET_FIXTURE_POLICY,
                 )
                 forward_calls: list[tuple[float, float]] = []
                 review_calls: list[tuple[float, float]] = []
