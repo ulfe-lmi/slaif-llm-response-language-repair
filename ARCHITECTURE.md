@@ -2,14 +2,14 @@
 
 | | |
 | --- | --- |
-| Revision | 2.8, 2026-11-30 — current runnable architecture |
-| Prior revision | 2.7, SHA-256 `3e88843fa36a76f04cac8e82795b100a2eeb9ce9cc78dfdb1c881ad1022fd79c` |
-| Authorized base | `2a66ccdda776e7c4006826f7f23ad8e741620602` |
+| Revision | 2.9, 2026-11-30 — current runnable architecture |
+| Prior revision | 2.8, SHA-256 `2417f1880fb8c59323a16f6fbdd95e55674e750b77fa556771be8619e264e488` |
+| Authorized base | `df95c31e9fe9a08a9db3b2fd6092d259b8d0b3e9` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.8 moves the active reviewer instruction out of Python literals into the shipped `concept-verification/reviewer-prompt.txt`. The instruction remains the accepted 1,055-character wording. An optional `[review] prompt_file` selects an external UTF-8 file: absolute paths are honored, relative paths use the selected TOML directory, and omitted keys retain the shipped file even in older external configurations. Startup validates and snapshots the selected text; restart is required to load edits. There is no active hardcoded instruction or fallback. All other policy defaults, isolated request framing, strict response parsing, exact-span protection and acceptance behavior remain unchanged. The change record is §18.10.
+Revision 2.9 makes the owner-selected protection and validation policies configurable through `[protection]`, with an overall `[repair] enabled` switch. Every new switch defaults to `true`, including omitted values in older configurations, preserving the accepted all-enabled behavior. Explicit `false` applies the documented opt-out at the relevant runtime stages; the corresponding protection or proof guarantee is then intentionally absent. The options are strictly validated and snapshotted at startup from the same selected TOML file. Reviewer instructions/defaults, main transport, completion/failure/cancellation, resource limits, defined-location logprobs removal and honest repair metadata are unchanged. The exact switch contract is in §7.1; the revision record is §18.11.
 
 The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
@@ -115,6 +115,13 @@ may generate concurrently on the shared model, but this design makes no claim
 that one proxy process adds GPU capacity.
 
 ## 3. Fixed product invariants
+
+The protection, source-proof, Unicode and patch-integrity invariants in
+this architecture describe the all-enabled default. The explicit operator
+opt-outs in §7.1 qualify those named checks only. Fundamental typed
+in-range code-point geometry, response/schema validity, finite resource
+limits, transport/completion/cancellation semantics and truthful metadata
+remain applicable in every configuration.
 
 The identifiers LR-001…LR-014 are stable references for work orders, compact
 views and tests. They express the agreed design and its safety boundaries; each
@@ -408,7 +415,8 @@ The proxy runs the **mandatory pinned Pandoc 3.7.0.2** as an owned child with a
 writing `json` (`config.py: PANDOC_READER`/`PANDOC_WRITER`). Startup verifies the
 exact version and the positioned-JSON capability **before** the proxy accepts
 traffic; there is no runtime download, no historical-directory search and no
-weaker parser fallback.
+weaker parser fallback (all-enabled default; `pandoc_parsing = false` skips
+the startup qualification and per-answer parsing, §7.1).
 
 ### 6.2 How positions are proven
 
@@ -472,6 +480,74 @@ region. A protected interval is also a **linguistic boundary**: removing it must
 never manufacture a new bigram or trigram across the text on either side.
 Markdown parsing locates spans; Markdown **re-serialization is not** an
 acceptable patcher — no AST re-render substitutes for the original document.
+
+### 7.1 Configurable protection and validation switches
+
+All `[protection]` keys are exact booleans defaulting to `true`: urls, paths,
+relative_paths, shell_commands, shell_flags, environment_variables,
+identifiers, uppercase_identifiers, numbers_and_units, tex_parentheses,
+tex_brackets, tex_environments, unterminated_tex_parentheses,
+unterminated_tex_brackets, json_fragments, config_fragments, xml_fragments,
+quoted_text, html_element_contents, blockquotes, pandoc_parsing,
+exact_source_mapping, unicode_grapheme_safety, exact_span_patch_integrity.
+`[repair] enabled` is likewise an exact boolean defaulting to `true`. Shipped
+config writes every key explicitly true. An absent section/key preserves true
+for older external configurations and direct callers. Unknown sections/keys,
+non-booleans or malformed files refuse startup with fixed content-free
+labels. Restart loads a new immutable snapshot; there are no environment
+counterparts or hot reload.
+
+Each content rule is enabled before union/merging of protected intervals. A
+disabled rule cannot remove protection independently supplied by another
+enabled rule. Shell command lines and flags are separate rules.
+Complete/incomplete TeX delimiter recognition has the separately documented
+switches; inherited malformed handling must not silently defeat a false
+setting.
+
+`pandoc_parsing = false` skips Pandoc startup qualification and per-answer
+resolution/parsing/mapping. The whole original answer becomes candidate text,
+with enabled residual recognizers subtracted; repair remains active.
+AST-dependent quotation, HTML-content, blockquote and source-mapping policies
+have no AST effect when parsing is off; no alternate parser is introduced.
+With parsing enabled the installed version stays pinned to 3.7.0.2 and
+existing schema/resource/failure contracts apply.
+
+`exact_source_mapping = false` trusts usable numeric Pandoc positions without
+the exact-original leaf/NFC provenance vetoes. Syntactically unusable or
+absent coordinates cannot identify a source region and are never invented.
+The false mode deliberately removes the corresponding position-proof
+guarantee; there is still no substring relocation or AST rendering.
+
+`unicode_grapheme_safety = false` skips grapheme-content and boundary vetoes
+in grants, target detection/preparation, individual/composed acceptance and
+final application. It permits otherwise-vetoed combining/joining-boundary
+edits. Independent lexical word/phrase grammar, encoding constraints and any
+still-enabled mapping checks continue to apply.
+
+`exact_span_patch_integrity = false` skips stale-slice/whole-token/neighbor,
+cross-batch identity/overlap, composed mapping/rebasing proof and final
+patch/protected-slice verification vetoes. Elementary typed in-range
+coordinates, word/phrase/size limits and enabled interval/barrier policies
+still apply. Corpus approval at both stages stays governed by
+post_llm_verification. Edits are still coordinate splices of the immutable
+original in the existing deterministic order; false deliberately removes the
+named integrity guarantees. Unprovable repair details use the existing
+unavailable outcome, never invented coordinates.
+
+`quoted_text = false` permits ordinary quotation contents;
+`html_element_contents = false` permits ordinary inner text while
+Pandoc-recognized tags remain denied; `blockquotes = false` permits ordinary
+contained prose while nested enabled structures remain protected.
+
+`[repair] enabled = false` bypasses optional protection/corpus/detection/
+reviewer work and Pandoc startup qualification, returns unchanged answer text
+with zero review calls, and preserves main and JSON/SSE metadata semantics,
+including mandatory logprobs removal. All selected configuration is still
+strictly validated at startup.
+
+No active tool-argument switch is added because the runnable proxy does not
+supply those strings. INSTALL/config documents per-key examples/effects and
+reduced guarantees; no approval gate is introduced.
 
 ## 8. Corpus evidence and read-only index
 
@@ -584,7 +660,8 @@ The tenth field (order 046-a) is the exact bool `post_llm_verification`
 (shipped and defaulted `true`): with `true` the strict corpus-based
 linguistic approval of §11/§12 is unchanged; with explicit `false` ONLY that
 post-review corpus linguistic approval is skipped, at both the individual and
-the composed stage, while every structural guard stays mandatory — and the
+the composed stage, while every `[protection]`-enabled structural guard
+(all `true` by default, §7.1) stays mandatory — and the
 flag is never sent to the reviewer wire. Unknown sections/keys,
 missing/unreadable/malformed files (including invalid UTF-8), wrong types
 (bool-as-int and non-bool where a boolean is required included), nonpositive
@@ -736,7 +813,8 @@ rejection and late evidence-failure semantics are unchanged; with explicit
 structurally valid conflict group survives even without replacement corpus
 rows. ALL mapping, rebasing, stale-neighbor, barrier, protection and
 whole-token proofs, and the combined exact-patch validation, stay mandatory
-in both modes, and this function is never skipped.
+in both post-LLM-verification modes; each named proof is an all-true
+`[protection]` default (§7.1), and this function is never skipped.
 
 The final text is composed from untouched original slices plus approved
 replacements. Text equality and HTTP-byte equality are distinct: with no change
@@ -1091,3 +1169,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Active reviewer instruction storage/selection and startup snapshot through optional `[review] prompt_file`; default wording and every other policy value unchanged. |
 | Preserved | Historical revision records, PLAN/CRITICAL, isolated batch-v1 protocol, pinned Pandoc/exact spans, all acceptance and failure semantics. |
 | Projections and evidence | A-CONFIG-01/map/manifest and exact byte counts synchronized; focused loader/startup/real-wire checks. Full CI qualification is recorded separately on the final PR head. |
+
+### 18.11 Current revision (2.9, 2026-11-30)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `df95c31e9fe9a08a9db3b2fd6092d259b8d0b3e9` |
+| Prior architecture | 2.8, SHA-256 `2417f1880fb8c59323a16f6fbdd95e55674e750b77fa556771be8619e264e488` |
+| Authority and class | Owner: all 25 switches (24 `[protection]` keys plus `[repair] enabled`), all true by default; D0, order 048-a. |
+| Bounded change | Current config/protection/source-proof/Unicode/patch flags plus the global repair bypass: §3 all-enabled-default qualifier, §7.1 switch contract and short §6/§10/§12 references. |
+| Preserved | All-true default behavior; historical revision records 18.1–18.10, PLAN/CRITICAL, the default pinned parser, wire/transport semantics and resource budgets. |
+| Projections and evidence | A-PROTECT-01/A-CONFIG-01/map/manifest and exact byte measurements synchronized; focused checks are actual and source-bound, final CI recorded independently. No future pass claim. |

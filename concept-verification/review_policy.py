@@ -75,6 +75,12 @@ SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 
 REVIEW_SECTION = "review"
 
+#: Sibling config sections owned by protection_policy (order 048-a):
+#: ``[repair] enabled`` and the 24 ``[protection]`` switches.  The
+#: review parser accepts (but never reads) them so the SAME selected
+#: file carries both policies; any other section still refuses startup.
+FOREIGN_SECTIONS: frozenset[str] = frozenset({"repair", "protection"})
+
 #: Closed vocabulary of the exact ``[review]`` fields (order 040-a, R4).
 INT_FIELDS: tuple[str, ...] = (
     "characters_per_call",
@@ -388,16 +394,23 @@ def _validate_prompt_file(section: str, key: str, value: Any) -> str:
 def parse_review_policy_document(document: Any) -> ReviewPolicy:
     """Strictly parse one decoded TOML document into a ReviewPolicy.
 
-    Unknown top-level sections/keys and unknown ``[review]`` keys fail;
-    absent known keys take the documented defaults.  Raises
+    Unknown top-level sections (other than the sibling ``[repair]`` and
+    ``[protection]`` sections owned by protection_policy) and unknown
+    ``[review]`` keys fail; absent known keys take the documented
+    defaults.  Raises
     :class:`ReviewPolicyError` with a fixed content-free label on any
     deviation; never echoes the offending value.
     """
     if not isinstance(document, dict):
         raise _fail("malformed document", "top level must be a table")
     for key in document:
-        if key != REVIEW_SECTION:
-            raise _fail("unknown section", f"{key}")
+        if key != REVIEW_SECTION and key not in FOREIGN_SECTIONS:
+            # Fixed content-free detail: the unknown (attacker-supplied)
+            # section name is never echoed; only the allowed names are.
+            raise _fail(
+                "unknown section",
+                "only the review, repair and protection tables are allowed",
+            )
     review = document.get(REVIEW_SECTION)
     if review is None:
         raise _fail("missing review section", "[review]")
@@ -405,7 +418,12 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
         raise _fail("wrong type", "[review] must be a table")
     for key in review:
         if key not in KNOWN_FIELDS:
-            raise _fail("unknown key", f"[review]{key}")
+            # Fixed content-free detail: the unknown key name is never
+            # echoed; only the fixed [review] table name is.
+            raise _fail(
+                "unknown key",
+                "[review] accepts only the documented review keys",
+            )
     values: dict[str, Any] = dict(_DEFAULTS)
     for key in INT_FIELDS:
         if key in review:
@@ -446,10 +464,45 @@ def _resolve_prompt_path(raw: str, config_path: Path) -> Path:
     return config_path.parent / candidate
 
 
-def load_review_policy(explicit_path: str | os.PathLike | None = None) -> ReviewPolicy:
+def load_config_document(
+    explicit_path: str | os.PathLike | None = None,
+) -> dict[str, Any]:
+    """Decode the selected config file ONCE (order 048-a, R1).
+
+    The normal entry point decodes the SAME selected file a single time
+    and passes the one decoded document to BOTH strict parsers (review
+    and protection/repair) so the startup snapshot can never mix two
+    independently reopened views of the file.  Discovery:
+    ``explicit_path`` (canonical operator selection) wins; then
+    ``CONCEPT_CONFIG``; then ONLY the shipped adjacent file.  Missing or
+    unreadable files and malformed TOML refuse with a fixed content-free
+    label before any listener/model/corpus work.
+    """
+    path = _resolve_config_path(explicit_path)
+    try:
+        with path.open("rb") as handle:
+            document = tomllib.load(handle)
+    except OSError:
+        raise _fail("file missing or unreadable", path.name) from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        # A byte file that is not valid UTF-8 is malformed TOML, not a
+        # raw decode crash: the same fixed content-free label applies.
+        raise _fail("malformed toml", path.name) from None
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    return document
+
+
+def load_review_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> ReviewPolicy:
     """Load and strictly validate the selected review policy file.
 
-    Discovery: ``explicit_path`` (canonical operator selection) wins; then
+    ``document`` may carry an already-decoded TOML table (the single
+    startup snapshot shared with the protection/repair parsers); when
+    omitted the selected file is decoded here.  Discovery:
+    ``explicit_path`` (canonical operator selection) wins; then
     ``CONCEPT_CONFIG``; then ONLY the shipped adjacent file.  Missing or
     unreadable files, malformed TOML, unknown sections/keys, wrong types
     (including bool-as-int), zero/negative/nonfinite numeric bounds and
@@ -465,15 +518,8 @@ def load_review_policy(explicit_path: str | os.PathLike | None = None) -> Review
     at the normal entry point.
     """
     path = _resolve_config_path(explicit_path)
-    try:
-        with path.open("rb") as handle:
-            document = tomllib.load(handle)
-    except OSError:
-        raise _fail("file missing or unreadable", path.name) from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        # A byte file that is not valid UTF-8 is malformed TOML, not a
-        # raw decode crash: the same fixed content-free label applies.
-        raise _fail("malformed toml", path.name) from None
+    if document is None:
+        document = load_config_document(explicit_path)
     policy = parse_review_policy_document(document)
     if policy.prompt_file is None:
         # Omitted key (including older external TOMLs that omit it):

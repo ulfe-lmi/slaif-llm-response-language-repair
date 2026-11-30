@@ -36,6 +36,10 @@ import config  # noqa: E402
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 import review_policy  # noqa: E402
+from protection_policy import (  # noqa: E402
+    DEFAULT_PROTECTION_POLICY,
+    ProtectionPolicy,
+)
 from composed_validation import (  # noqa: E402
     ComposedMappingError,
     ComposedRecord,
@@ -1116,6 +1120,7 @@ class PhraseConsumerTests(_AcceptCaseBase):
             mode: str = "local-context",
             threshold: int = 3,
             maximum: int = 4,
+            policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
         ) -> list[Candidate]:
             result = base_fake(
                 raw_text,
@@ -1124,6 +1129,7 @@ class PhraseConsumerTests(_AcceptCaseBase):
                 mode=mode,
                 threshold=threshold,
                 maximum=maximum,
+                policy=policy,
             )
             captured[0].marks.append(len(captured[0].ngram_keys))
             return result

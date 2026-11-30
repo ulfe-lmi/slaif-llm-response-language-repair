@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from detector import Candidate
 from pandoc_protection import grapheme_boundary_sensitive, grapheme_sensitive
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval, is_protected
 from qwen_client import Proposal
 
@@ -115,30 +116,53 @@ def accept(
     return Acceptance(True, "accepted-independent-evidence", replacement)
 
 
-def apply_edits(text: str, edits: list[tuple[int, int, str]], intervals: list[Interval]) -> str:
+def apply_edits(
+    text: str,
+    edits: list[tuple[int, int, str]],
+    intervals: list[Interval],
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> str:
+    """Splice the accepted edits into the immutable original.
+
+    The basic in-range geometry and the enabled protected-interval
+    barrier always remain (order 048-a, R6); the overlap proof, the
+    grapheme-split guard (``unicode_grapheme_safety``) and the final
+    protected-slice verification (``exact_span_patch_integrity``) are
+    gated by the protection policy.  Off modes still splice the
+    immutable original using the supplied coordinates in the existing
+    deterministic order.
+    """
     ordered = sorted(edits, key=lambda item: (item[0], item[1]))
     for index, (start, end, _replacement) in enumerate(ordered):
-        if not 0 <= start < end <= len(text) or (index and start < ordered[index - 1][1]):
+        if not 0 <= start < end <= len(text):
+            raise ValueError("overlapping or invalid edit")
+        if (
+            protection.exact_span_patch_integrity
+            and index
+            and start < ordered[index - 1][1]
+        ):
             raise ValueError("overlapping or invalid edit")
         if is_protected(start, end, intervals):
             raise ValueError("edit intersects protected content")
         # An edit must not split a grapheme-sensitive sequence: a
         # grapheme-sensitive character immediately outside the edit whose
         # partner lies inside the edit would be separated.
-        if (start > 0 and grapheme_boundary_sensitive(text[start - 1])) or (
-            end < len(text) and grapheme_boundary_sensitive(text[end])
+        if protection.unicode_grapheme_safety and (
+            (start > 0 and grapheme_boundary_sensitive(text[start - 1]))
+            or (end < len(text) and grapheme_boundary_sensitive(text[end]))
         ):
             raise ValueError("edit splits grapheme-sensitive sequence")
     result = text
     for start, end, replacement in reversed(ordered):
         result = result[:start] + replacement + result[end:]
-    for interval in intervals:
-        if interval.end <= len(text):
-            before = text[interval.start : interval.end]
-            start_shift = sum(
-                len(repl) - (end - start) for start, end, repl in ordered if end <= interval.start
-            )
-            after_start = interval.start + start_shift
-            if result[after_start : after_start + len(before)] != before:
-                raise AssertionError("protected slice changed")
+    if protection.exact_span_patch_integrity:
+        for interval in intervals:
+            if interval.end <= len(text):
+                before = text[interval.start : interval.end]
+                start_shift = sum(
+                    len(repl) - (end - start) for start, end, repl in ordered if end <= interval.start
+                )
+                after_start = interval.start + start_shift
+                if result[after_start : after_start + len(before)] != before:
+                    raise AssertionError("protected slice changed")
     return result

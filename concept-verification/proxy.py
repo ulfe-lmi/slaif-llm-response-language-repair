@@ -78,6 +78,13 @@ from review_policy import (
     load_review_policy,
     validate_reviewer_timeout,
 )
+from protection_policy import (
+    DEFAULT_PROTECTION_POLICY,
+    ProtectionPolicy,
+    ProtectionPolicyError,
+)
+from review_policy import load_config_document
+from protection_policy import load_protection_policy
 from runtime_acceptance import accept
 from runtime_corpus import RuntimeCorpus, RuntimeCorpusError
 from runtime_detection import detect
@@ -1052,6 +1059,18 @@ class RepairEngine:
     # on begin/abort and drained on success, so no original/repaired
     # text is retained as a cross-request cache.
     _repair_outcome: tuple[str, tuple[tuple[int, int, str], ...], str] | None = None
+    # Configured protection/repair policy (order 048-a, R1/R2): the
+    # same typed immutable instance the normal entry point loaded once
+    # from the SAME decoded config document as the review policy.
+    # Every key defaults true; with all keys true the behavior is the
+    # accepted all-guarantees behavior.  ``repair_enabled`` false
+    # bypasses the optional repair before analysis/Pandoc/corpus/
+    # detection/reviewer work; the other keys gate their own rules at
+    # their real phases (Pandoc grants, residual recognizers, detector
+    # target gates, preparation, individual/composed acceptance and
+    # final apply), never touching main-request settings, transport,
+    # failure or cancellation behavior.
+    protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1357,6 +1376,17 @@ class RepairEngine:
         # before the success return; every fail-closed early path
         # keeps the no-edit default, which is exactly its outcome.
         self._repair_outcome = (text, (), text)
+        if not self.protection.repair_enabled:
+            # Global repair opt-out (order 048-a, R7): the optional
+            # repair pass is bypassed BEFORE the analysis gate,
+            # Pandoc, corpus, detection and any reviewer work - zero
+            # analysis, evidence, protection and review work; the exact
+            # completed original returns with zero review calls and the
+            # fixed content-free marker reason.  Main generation,
+            # transport, failure and cancellation are untouched, and
+            # the honest llm_language_repair details keep the no-edit
+            # shape.
+            return self._fail_closed_analysis(text, raw_started, "REPAIR_DISABLED")
         # Versioned finite analysis eligibility (order 025-a,
         # requirement 3): the ORIGINAL completed answer is checked on
         # its exact codepoint count first, then on its strict
@@ -1384,13 +1414,23 @@ class RepairEngine:
             return self._fail_closed_analysis(text, raw_started, reason)
         self._raise_if_cancelled()
         try:
-            spec = self.pandoc if self.pandoc is not None else resolve_pandoc_spec()
-            outcome = protect_with_pandoc(spec, text)
+            if self.protection.pandoc_parsing:
+                spec = (
+                    self.pandoc if self.pandoc is not None else resolve_pandoc_spec()
+                )
+                outcome = protect_with_pandoc(spec, text, self.protection)
+            else:
+                # Pandoc parsing disabled (order 048-a, R3): no spec
+                # resolution, input bound, normalization or subprocess;
+                # the whole original is the candidate text and only
+                # the still-enabled residual recognizers are subtracted
+                # downstream.
+                outcome = protect_with_pandoc(None, text, self.protection)
             if not outcome.ok:
                 return self._fail_closed_original(
                     text, raw_started, outcome.reason, outcome.detail
                 )
-            intervals = compose_protection(text, outcome)
+            intervals = compose_protection(text, outcome, policy=self.protection)
         except PandocStartupError as exc:
             return self._fail_closed_original(text, raw_started, exc.reason, exc.detail)
         except request_lifecycle.RequestCancelled:
@@ -1443,6 +1483,7 @@ class RepairEngine:
                     intervals,
                     mode=self.mode,
                     maximum=self.policy.selection_maximum(len(text)),
+                    policy=self.protection,
                 )
             except RuntimeCorpusError as exc:
                 # Detection queried the index: same early boundary - exact
@@ -1460,12 +1501,27 @@ class RepairEngine:
                     None,
                 )
                 if token_index is None:
-                    # A detected occurrence whose start matches no token is
-                    # invalid/stale selection: the whole answer returns the
-                    # completed original with zero calls, never a valid
-                    # subset (order 014-a, requirement 2).
-                    selected_invalid = True
-                    break
+                    if self.protection.exact_span_patch_integrity:
+                        # A detected occurrence whose start matches no
+                        # token is invalid/stale selection: the whole
+                        # answer returns the completed original with
+                        # zero calls, never a valid subset (order 014-a,
+                        # requirement 2).
+                        selected_invalid = True
+                        break
+                    # Integrity off (order 048-a, R6): no token identity
+                    # proof; the neighbor evidence is unproved and never
+                    # used for support.
+                    prepared.append(
+                        _PreparedCandidate(
+                            candidate,
+                            left=None,
+                            right=None,
+                            left_bounds=None,
+                            right_bounds=None,
+                        )
+                    )
+                    continue
                 # The right neighbor is the first token at or after the
                 # WHOLE selected span's end (order 027-a, requirement 3):
                 # for a single-token span this is the immediately
@@ -1572,7 +1628,14 @@ class RepairEngine:
                         or start < 0
                         or start >= end
                         or end > len(text)
-                        or start < previous_end
+                    ):
+                        response_wide_valid = False
+                        break
+                    # The identity/overlap/exact-slice proofs follow
+                    # exact_span_patch_integrity (order 048-a, R6); the
+                    # typed in-range bounds always remain.
+                    if self.protection.exact_span_patch_integrity and (
+                        start < previous_end
                         or (start, end) in seen_spans
                         or text[start:end] != target_text
                     ):
@@ -1590,7 +1653,12 @@ class RepairEngine:
                             offset : offset + policy.targets_per_call
                         ]
                         targets = prepare_targets(
-                            text, chunk, protected, policy, id_offset=offset
+                            text,
+                            chunk,
+                            protected,
+                            policy,
+                            id_offset=offset,
+                            protection=self.protection,
                         )
                         if targets is None:
                             # Invalid/stale/protected/oversized preparation
@@ -1856,6 +1924,7 @@ class RepairEngine:
                             post_llm_verification=(
                                 self.policy.post_llm_verification
                             ),
+                            protection=self.protection,
                         )
                         acceptance = {
                             "accepted": decision.accepted,
@@ -1941,6 +2010,7 @@ class RepairEngine:
                         corpus,
                         intervals,
                         post_llm_verification=self.policy.post_llm_verification,
+                        protection=self.protection,
                     )
                 except RuntimeCorpusError as exc:
                     late_aborted = True
@@ -1999,7 +2069,7 @@ class RepairEngine:
                         "replacement": None,
                     }
                     recorded["failure"] = evidence_reason
-            repaired = apply_edits(text, edits, intervals) if edits else text
+            repaired = apply_edits(text, edits, intervals, self.protection) if edits else text
             protected_changes = 0
             for interval in intervals:
                 shift = sum(
@@ -3689,18 +3759,34 @@ def main() -> int:
     # bounds or an unknown effort name refuses startup with a fixed
     # content-free reason, without echoing any value or credential.
     try:
-        policy = load_review_policy()
+        # ONE decoded selected-file snapshot feeds BOTH strict parsers
+        # (order 048-a, R1): the review policy and the protection/
+        # repair policy can never mix two independently reopened views
+        # of the config file.
+        config_document = load_config_document()
+        policy = load_review_policy(document=config_document)
+        protection = load_protection_policy(document=config_document)
     except ReviewPolicyError as exc:
+        raise SystemExit(str(exc)) from None
+    except ProtectionPolicyError as exc:
         raise SystemExit(str(exc)) from None
     # Mandatory qualified-Pandoc startup check (order 013-a, requirements 2
     # and 12): executable presence, exact version and reader capability,
     # verified before the proxy accepts any traffic (before the HTTP bind).
     # There is no historical pulldown discovery or regex fallback path.
-    try:
-        pandoc_spec = resolve_pandoc_spec()
-        check_pandoc(pandoc_spec)
-    except PandocStartupError as exc:
-        raise SystemExit(f"pandoc startup failure: {exc.reason}: {exc.detail}") from None
+    # Startup qualification is skipped when the optional repair is
+    # globally disabled or when Pandoc parsing itself is disabled
+    # (order 048-a, R3/R7); both off modes then never resolve, check or
+    # run the binary.
+    pandoc_spec: PandocSpec | None = None
+    if protection.repair_enabled and protection.pandoc_parsing:
+        try:
+            pandoc_spec = resolve_pandoc_spec()
+            check_pandoc(pandoc_spec)
+        except PandocStartupError as exc:
+            raise SystemExit(
+                f"pandoc startup failure: {exc.reason}: {exc.detail}"
+            ) from None
     # The batch reviewer is bounded by the ordered finite 15-second
     # default, now the whole runtime exchange deadline: one monotonic
     # deadline anchored at review_batch entry covers process/IPC
@@ -3805,7 +3891,11 @@ def main() -> int:
         # 040-a interface checkpoint); no second independent policy
         # exists at the server.
         RepairEngine(
-            Path(index), reviewer, pandoc=pandoc_spec, policy=policy
+            Path(index),
+            reviewer,
+            pandoc=pandoc_spec,
+            policy=policy,
+            protection=protection,
         ),
         header_timeout=float(
             os.environ.get(
