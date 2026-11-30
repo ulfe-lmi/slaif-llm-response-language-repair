@@ -108,7 +108,7 @@ grouped by runtime concern:
 - **Main-upstream generation**
   - [upstream_setup.py](upstream_setup.py) and [upstream_worker.py](upstream_worker.py) — bounded main-upstream setup and owned fetch.
 - **Reviewer**
-  - [review_policy.py](review_policy.py) and [repair-proxy.toml](repair-proxy.toml) — the immutable operator review policy, including the exact-bool `post_llm_verification` switch (default `true`: strict corpus approval; `false` skips only that post-review corpus linguistic approval, never any structural guard), and its shipped adjacent default file.
+  - [review_policy.py](review_policy.py), [repair-proxy.toml](repair-proxy.toml) and [reviewer-prompt.txt](reviewer-prompt.txt) — the immutable operator review policy, including the exact-bool `post_llm_verification` switch (default `true`: strict corpus approval; `false` skips only that post-review corpus linguistic approval, never any structural guard), and its shipped adjacent default file. The active reviewer instruction is loaded once at startup from the shipped `reviewer-prompt.txt` (or an operator-selected `[review] prompt_file`, absolute or relative to the selected TOML file's directory) — never from baked-in code, with no fallback; the batch-v1 framing, strict response schema and every structural guard stay mandatory whatever the wording says.
   - [review_transport.py](review_transport.py) and [review_worker.py](review_worker.py) — isolated non-streaming reviewer exchange.
   - [batch_review.py](batch_review.py) — occurrence-addressed proposal batches and caps.
   - [qwen_client.py](qwen_client.py) — reviewer HTTP client, typed completed envelope.

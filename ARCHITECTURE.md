@@ -2,14 +2,14 @@
 
 | | |
 | --- | --- |
-| Revision | 2.7, 2026-11-29 — current runnable architecture |
-| Prior revision | 2.6, SHA-256 `0d2fcb5f2ed4e4ea13b0af1062301820bac10c66d58cfd1715c882c6888629ad` |
-| Authorized base | `1c5bdc50feab106b16b92c9cb12f17353b32222b` |
+| Revision | 2.8, 2026-11-30 — current runnable architecture |
+| Prior revision | 2.7, SHA-256 `3e88843fa36a76f04cac8e82795b100a2eeb9ce9cc78dfdb1c881ad1022fd79c` |
+| Authorized base | `2a66ccdda776e7c4006826f7f23ad8e741620602` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.7 is the current revision: on the 2.6 review-default contract it adds **one exact-bool `[review]` field `post_llm_verification`** to the immutable startup review policy, shipped and defaulted `true`. On the same revision, the explicit owner instruction of 2026-11-30 (“the default should be 1 span per review call. otherwise the model gets overloaded.”) sets the shipped `targets_per_call` default from 20 to **1** (one span per review call); the field stays the same operator-configurable typed `[review]` field, and every other default (the call allowance `B = ceil(N / 1,024)`, the 240 code-point per-side context, the 16,384 code-point prompt bound, output, byte, timeout and effort bounds) is unchanged. With the default `true` the strict corpus-based linguistic approval is byte-identical to 2.6; with explicit `false` ONLY that post-review corpus linguistic approval is skipped, at both the individual acceptance stage and the composed revalidation stage, so a structurally safe local proposal is accepted without any corpus query under the fixed honest `accepted-llm-proposal` label (never an independent-evidence claim; linguistic reliability may be lower). Every structural guard stays mandatory in both modes — exact original spans, whole-token mapping, stale bounds/neighbors, protected code/math/HTML/links/URLs/config, barriers, keep/wider/identity, control/newline/grapheme/markup, lexical-unit shape and the fixed size bounds — and the pinned Pandoc 3.7.0.2, the detector and its corpus eligibility, the mapping proof and all budgets are unchanged; the flag is never sent to the reviewer wire. This is a D0 owner-authorized linguistic policy exception (explicit opt-in to `false` only), not a weakening of independent acceptance or a disabled structural validation. The affected clauses are in [§10](#10-isolated-qwen-review) (ten-field policy), [§11](#11-strict-acceptance) (strict acceptance qualified to the default mode) and [§12](#12-exact-patching-and-composed-validation) (composed revalidation qualified to the default mode), and the full change record is in [§18.9](#189-current-revision-27-2026-11-29).
+Revision 2.8 moves the active reviewer instruction out of Python literals into the shipped `concept-verification/reviewer-prompt.txt`. The instruction remains the accepted 1,055-character wording. An optional `[review] prompt_file` selects an external UTF-8 file: absolute paths are honored, relative paths use the selected TOML directory, and omitted keys retain the shipped file even in older external configurations. Startup validates and snapshots the selected text; restart is required to load edits. There is no active hardcoded instruction or fallback. All other policy defaults, isolated request framing, strict response parsing, exact-span protection and acceptance behavior remain unchanged. The change record is §18.10.
 
 The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
@@ -576,8 +576,8 @@ winning when set and validated equally before bind; the deadline is
 re-anchored per batch, and the summed per-batch waiting budget (at most
 B × timeout) is a summed per-call budget, not an overall request deadline.
 
-The policy is one **immutable per-instance** object of ten typed
-`[review]` fields, loaded once before any listener, model or corpus work from
+The policy is one **immutable per-instance** object of eleven operator
+`[review]` keys, loaded once before any listener, model or corpus work from
 `CONCEPT_CONFIG` (when set) or ONLY the shipped adjacent
 `repair-proxy.toml` — no historical or directory search, no hot reload.
 The tenth field (order 046-a) is the exact bool `post_llm_verification`
@@ -593,6 +593,20 @@ content-free reason, never echoing a value or credential. The SAME effective
 policy instance reaches the repair engine and the reviewer. Credentials,
 endpoints and profiles stay outside the policy; the existing
 endpoint/model/auth environment behavior is unchanged.
+
+The eleventh operator key is optional `prompt_file`, a nonblank string. When
+omitted, it selects the shipped adjacent `reviewer-prompt.txt`; an explicit
+relative path resolves against the selected TOML file directory, and an
+absolute path is used directly. The selected regular UTF-8 text file is read
+with a bound derived from the existing `max_prompt_codepoints`, and its text
+is held in the immutable startup policy shared by the engine and reviewer.
+One terminal LF is treated as file formatting and removed. Missing,
+unreadable, nonregular, invalid-UTF-8, blank or oversized files refuse
+startup with fixed content-free errors; invalid explicit selections never
+fall back. File edits affect a restart or new instance, with no hot reload
+or templating. The active instruction has no Python literal fallback. The
+target JSON framing, response schema and all structural, exact-span and
+configured limits remain mandatory independently of the instruction text.
 
 Each batch request carries the reviewer-only wire field
 `reasoning = { "effort": … }` exactly as configured; the default is `low`.
@@ -1066,3 +1080,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Scope | Header table and opening revision paragraphs; §9 selection maximum (default T = 1, at most 32 targets at the default analysis gate); §10 review policy (ten fields, exact-bool switch, startup validation) and shipped/Python defaults; §11 strict acceptance (default-true qualification and false-mode opt-out paragraph); §12 composed revalidation (default-true qualification); §14 reviewer-batch budget row; new revision record; no change to any structural guard, the pinned Pandoc 3.7.0.2, the detector or its corpus eligibility, the mapping proof, the proposal bounds, the wire schema, accounting, failure semantics, the automatic details contract or any other review default (the 2.6 `targets_per_call = 20` default is the only other default changed, by explicit owner instruction) |
 | Semantic delta | The immutable startup review policy gains one final exact-bool field `post_llm_verification` (shipped and defaulted `true`; an omitted field is true, explicit false is honored, integers 0/1, strings, null and every other type refuse startup with the fixed content-free reason, and positional nine-field construction stays compatible), and the shipped adjacent `repair-proxy.toml` plus the Python default constants carry `targets_per_call = 1` (was 20 since revision 2.6, originally 4) per the explicit owner instruction of 2026-11-30 that the default should be 1 span per review call because otherwise the model gets overloaded: the selection maximum becomes `B × 1` (at most 32 at the default 32,768 code-point analysis gate, where 2.6 allowed at most 640), one batch request carries one target, and the field stays an operator-configurable typed `[review]` field (an existing configured value, including 20, is kept until edited and restarted; no hot reload). Every other default is unchanged: `characters_per_call` (1,024; `B = ceil(N / 1,024)`, B ≤ 32), `context_codepoints` (240), `max_prompt_codepoints` (16,384), `max_output_tokens` (1,536), byte caps (32,768; 1..4,294,967,295), `timeout_seconds` (15.0 s, legacy `CONCEPT_REVIEWER_TIMEOUT` override) and `reasoning_effort` (`low`). With `true` the post-review corpus-based linguistic acceptance behavior — individual and composed, including the evidence routes, the strict support formula and the existing labels — is unchanged from 2.6 (the one other behavior this revision changes is the shipped `targets_per_call` default, 20 to 1, independently of this flag). With explicit `false`, after ALL structural guards have run, the individual acceptance accepts the structurally safe proposal with zero corpus queries under the fixed honest `accepted-llm-proposal` label (never an independent-evidence label), and the same flag propagates to every composed revalidation so a structurally valid conflict group survives even without replacement corpus rows; ALL mapping, rebasing, stale-neighbor, barrier, protection and whole-token proof and the combined exact-patch validation stay mandatory, and the composed function is never skipped. The flag is never sent to the reviewer wire; detection and its corpus eligibility, the no-suspicion zero-call semantics, the strict support formula (retained for the default mode), the fixed 128 cp target/replacement, 8 replacement-word and 8,192 cp proposal JSON bounds, the 2.6 review defaults, the 32,768 cp / 131,072 UTF-8 analysis gate, all budgets, accounting and failure semantics are unchanged |
 | Projections | Compact architecture, distillation map, manifest and generated-file identities synchronized in the same PR against the trusted accepted base |
+
+### 18.10 Current revision (2.8, 2026-11-30)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `2a66ccdda776e7c4006826f7f23ad8e741620602` |
+| Prior architecture | 2.7, SHA-256 `3e88843fa36a76f04cac8e82795b100a2eeb9ce9cc78dfdb1c881ad1022fd79c` |
+| Authority and class | Owner: configurable external reviewer prompt; current wording must ship as the default file; D0, order 047-a. |
+| Bounded change | Active reviewer instruction storage/selection and startup snapshot through optional `[review] prompt_file`; default wording and every other policy value unchanged. |
+| Preserved | Historical revision records, PLAN/CRITICAL, isolated batch-v1 protocol, pinned Pandoc/exact spans, all acceptance and failure semantics. |
+| Projections and evidence | A-CONFIG-01/map/manifest and exact byte counts synchronized; focused loader/startup/real-wire checks. Full CI qualification is recorded separately on the final PR head. |

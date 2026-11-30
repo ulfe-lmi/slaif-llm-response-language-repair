@@ -91,3 +91,26 @@ reasoning_effort = "low"
 # flag is never sent to the reviewer, and applying a change needs a
 # restart (no hot reload).
 post_llm_verification = true
+
+# Reviewer instruction file (order 047-a).  The active reviewer
+# instruction is loaded once at startup from the shipped adjacent
+# reviewer-prompt.txt (this file's directory); there is no baked-in
+# instruction in code and no fallback.  To use your own instruction,
+# set prompt_file to an absolute path, or to a path relative to THIS
+# file's directory (never the process cwd), then restart the proxy:
+#
+#   prompt_file = "/absolute/path/to/my-reviewer-prompt.txt"
+#   # or, for a file beside this TOML:
+#   prompt_file = "my-reviewer-prompt.txt"
+#
+# The key is intentionally omitted here so this shipped file selects
+# the shipped prompt; older external TOMLs that omit it keep working
+# the same way.  A missing, unreadable or non-regular file, invalid
+# UTF-8, blank content, or content over the configured
+# max_prompt_codepoints refuses startup with a fixed content-free
+# reason - an invalid explicit selection never falls back.  The file
+# is UTF-8 text; at most one terminal newline is file format, not
+# instruction.  Whatever the wording says, the machine protection
+# stays mandatory: the batch-v1 target framing, the raw-JSON-only
+# reply contract, the strict response schema, the exact original
+# spans/protection and every configured bound still apply.

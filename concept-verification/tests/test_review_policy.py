@@ -17,6 +17,7 @@ integration file own those boundaries).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -47,6 +48,12 @@ from qwen_client import ResponsesReviewer  # noqa: E402
 
 TEXT = "To je presenetliv zapisano, to je presenetliv zapisano."
 
+#: Accepted 1055-character active instruction (order 047-a provenance
+#: E); the shipped reviewer-prompt.txt must carry exactly this text.
+SHIPPED_INSTRUCTION_SHA256 = (
+    "c0936dfd0c8cb8cecb567e080cc8beb6145d342351c9384b1efb8564d2f94211"
+)
+
 
 def _write(tmp: Path, name: str, text: str) -> Path:
     path = tmp / name
@@ -55,7 +62,7 @@ def _write(tmp: Path, name: str, text: str) -> Path:
 
 
 class ShippedFileTests(unittest.TestCase):
-    def test_shipped_file_has_exact_ten_fields_and_defaults(self) -> None:
+    def test_shipped_file_has_exact_eleven_fields_and_defaults(self) -> None:
         self.assertTrue(rp.SHIPPED_CONFIG_PATH.is_file())
         policy = rp.load_review_policy(rp.SHIPPED_CONFIG_PATH)
         # Order 046-a: the tenth field is the exact bool
@@ -78,6 +85,22 @@ class ShippedFileTests(unittest.TestCase):
                 reasoning_effort="low",
                 post_llm_verification=True,
             ),
+        )
+        # Order 047-a: the appended instruction fields - omitted
+        # prompt_file (shipped default) and the loaded snapshot, which
+        # carries the accepted 1055-character instruction.
+        self.assertIsNone(policy.prompt_file)
+        self.assertEqual(
+            hashlib.sha256(policy.prompt_text.encode("utf-8")).hexdigest(),
+            SHIPPED_INSTRUCTION_SHA256,
+        )
+        # Positional construction of the ten original fields stays
+        # compatible (order 047-a, requirement 2).
+        self.assertEqual(
+            rp.ReviewPolicy(
+                1024, 1, 240, 16384, 1536, 32768, 32768, 15.0, "low", True
+            ),
+            policy,
         )
 
     def test_discovery_precedence_explicit_env_shipped(self) -> None:
@@ -309,6 +332,150 @@ class MalformedConfigTests(unittest.TestCase):
         )
 
 
+class PromptFileTests(unittest.TestCase):
+    """Order 047-a: the active reviewer instruction is loaded from a
+    file at startup - shipped default, external selection, path
+    resolution, bounded fixed content-free refusals, immutable
+    snapshot; no baked-in instruction or fallback remains.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _config(self, extra: str = "") -> Path:
+        return _write(self.tmp, "cfg.toml", f"[review]\n{extra}")
+
+    def _expect_prompt_refusal(self, toml_extra: str, label: str) -> None:
+        path = self._config(toml_extra)
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.load_review_policy(path)
+        self.assertEqual(ctx.exception.label, label)
+        # Fixed content-free detail: no operator path or content echo.
+        self.assertNotIn("sentinel", str(ctx.exception))
+
+    def test_omitted_key_uses_shipped_prompt(self) -> None:
+        # An older external TOML without the key keeps working: the
+        # shipped adjacent prompt file is selected deterministically.
+        policy = rp.load_review_policy(self._config())
+        self.assertIsNone(policy.prompt_file)
+        self.assertEqual(
+            hashlib.sha256(policy.prompt_text.encode("utf-8")).hexdigest(),
+            SHIPPED_INSTRUCTION_SHA256,
+        )
+
+    def test_external_absolute_path_reaches_snapshot(self) -> None:
+        external = _write(
+            self.tmp,
+            "external-prompt.txt",
+            "Custom review instruction SENTINEL-WORDING.\n",
+        )
+        policy = rp.load_review_policy(
+            self._config(f'prompt_file = "{external}"\n')
+        )
+        self.assertEqual(policy.prompt_file, str(external))
+        self.assertEqual(
+            policy.prompt_text, "Custom review instruction SENTINEL-WORDING."
+        )
+
+    def test_relative_path_resolves_against_selected_toml_dir(self) -> None:
+        subdir = self.tmp / "conf"
+        subdir.mkdir()
+        (subdir / "local-prompt.txt").write_text(
+            "Relative SENTINEL-WORDING.\n", encoding="utf-8"
+        )
+        toml = subdir / "local.toml"
+        toml.write_text(
+            '[review]\nprompt_file = "local-prompt.txt"\n', encoding="utf-8"
+        )
+        with tempfile.TemporaryDirectory() as elsewhere:
+            previous = os.getcwd()
+            os.chdir(elsewhere)
+            try:
+                policy = rp.load_review_policy(toml)
+            finally:
+                os.chdir(previous)
+        self.assertEqual(policy.prompt_text, "Relative SENTINEL-WORDING.")
+
+    def test_missing_explicit_rejected(self) -> None:
+        self._expect_prompt_refusal(
+            f'prompt_file = "{self.tmp / "absent-sentinel-prompt.txt"}"\n',
+            "prompt file missing or unreadable",
+        )
+
+    def test_nonregular_rejected(self) -> None:
+        self._expect_prompt_refusal(
+            f'prompt_file = "{self.tmp}"\n', "prompt file not a regular file"
+        )
+
+    def test_invalid_utf8_rejected(self) -> None:
+        bad = self.tmp / "binary-prompt.txt"
+        bad.write_bytes(b"\xff\xfe\x00")
+        self._expect_prompt_refusal(
+            f'prompt_file = "{bad}"\n', "prompt file invalid utf-8"
+        )
+
+    def test_blank_rejected(self) -> None:
+        blank = _write(self.tmp, "blank-prompt.txt", "   \n\t \n")
+        self._expect_prompt_refusal(
+            f'prompt_file = "{blank}"\n', "prompt file blank"
+        )
+
+    def test_oversized_explicit_rejected(self) -> None:
+        big = _write(self.tmp, "big-prompt.txt", "w" * 300 + "\n")
+        self._expect_prompt_refusal(
+            f'max_prompt_codepoints = 64\nprompt_file = "{big}"\n',
+            "prompt file oversized",
+        )
+
+    def test_omitted_key_enforces_configured_bound(self) -> None:
+        # The shipped 1055-character instruction exceeds a 1000 code
+        # point prompt bound: the startup load must refuse, not fall
+        # back or truncate.
+        self._expect_prompt_refusal(
+            "max_prompt_codepoints = 1000\n", "prompt file oversized"
+        )
+
+    def test_wrong_type_rejected(self) -> None:
+        self._expect_prompt_refusal("prompt_file = 5\n", "wrong type")
+        self._expect_prompt_refusal('prompt_file = ""\n', "wrong type")
+
+    def test_snapshot_immutable_after_file_rewrite(self) -> None:
+        external = _write(
+            self.tmp, "mutable-prompt.txt", "Original SENTINEL-WORDING.\n"
+        )
+        policy = rp.load_review_policy(
+            self._config(f'prompt_file = "{external}"\n')
+        )
+        targets = prepare_targets(TEXT, ((6, 17, "presenetliv"),), ())
+        assert targets is not None
+        first = build_prompt(cast(tuple, targets), policy)
+        external.write_text("Rewritten later.\n", encoding="utf-8")
+        second = build_prompt(cast(tuple, targets), policy)
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("Original SENTINEL-WORDING.\n{"))
+
+    def test_default_missing_refuses_without_fallback(self) -> None:
+        # A missing shipped default file is an error at policy
+        # construction - never a baked-in fallback.
+        absent = self.tmp / "absent-default-prompt.txt"
+        with mock.patch.object(rp, "SHIPPED_PROMPT_PATH", absent):
+            with self.assertRaises(rp.ReviewPolicyError) as ctx:
+                rp.ReviewPolicy(
+                    1024, 1, 240, 16384, 1536, 32768, 32768, 15.0, "low"
+                )
+        self.assertEqual(
+            ctx.exception.label, "prompt file missing or unreadable"
+        )
+
+    def test_no_baked_in_instruction_literal_in_active_code(self) -> None:
+        # The active batch module no longer carries the instruction.
+        self.assertFalse(hasattr(batch_review, "BATCH_INSTRUCTION"))
+
+
 class TimeoutOverrideValidationTests(unittest.TestCase):
     def test_valid_int_float_accepted(self) -> None:
         self.assertEqual(rp.validate_reviewer_timeout(7), 7.0)
@@ -516,13 +683,36 @@ class RealEntrypointWiringTests(unittest.TestCase):
             env, "CONCEPT_REVIEWER_TIMEOUT", huge
         )
 
+    def test_missing_prompt_file_refuses_startup_before_bind(self) -> None:
+        bad = _write(
+            self.tmp,
+            "bad-prompt.toml",
+            '[review]\nprompt_file = "absent-sentinel-prompt.txt"\n',
+        )
+        env = self._env(**{rp.REVIEW_CONFIG_ENV: str(bad)})
+        self._expect_prebind_refusal(
+            env,
+            "review config: prompt file missing or unreadable",
+            "absent-sentinel-prompt",
+        )
+
     def test_nondefault_policy_and_timeout_reach_engine_and_reviewer(
         self,
     ) -> None:
+        # The loaded policy's instruction snapshot must survive the
+        # normal main() dataclasses.replace(timeout_seconds=...) and
+        # reach the same constructed reviewer instance (order 047-a,
+        # requirements 2/3).
+        wiring_prompt = _write(
+            self.tmp,
+            "wiring-prompt.txt",
+            "Wiring SENTINEL-WORDING.\n",
+        )
         config = _write(
             self.tmp,
             "nondefault.toml",
-            "[review]\ncharacters_per_call = 512\ntimeout_seconds = 7.5\n",
+            "[review]\ncharacters_per_call = 512\ntimeout_seconds = 7.5\n"
+            f'prompt_file = "{wiring_prompt}"\n',
         )
         seen: dict[str, object] = {}
         created: list[proxy.ConceptProxy] = []
@@ -627,6 +817,16 @@ class RealEntrypointWiringTests(unittest.TestCase):
         # reviewer (order 040-a interface checkpoint).
         self.assertIs(server.engine.policy, reviewer.policy)
         self.assertIsNot(server.engine.policy, rp.DEFAULT_POLICY)
+        # Order 047-a: the external instruction snapshot survived the
+        # replace() and is what the real reviewer sends.
+        self.assertEqual(reviewer.policy.prompt_file, str(wiring_prompt))
+        self.assertEqual(reviewer.policy.prompt_text, "Wiring SENTINEL-WORDING.")
+        built = build_prompt(
+            (prepare_targets(TEXT, ((6, 17, "presenetliv"),), ())[0],),
+            reviewer.policy,
+        )
+        self.assertIsNotNone(built)
+        self.assertTrue(cast(str, built).startswith("Wiring SENTINEL-WORDING.\n{"))
 
 
 if __name__ == "__main__":

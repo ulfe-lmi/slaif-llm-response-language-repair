@@ -1,9 +1,9 @@
 # Compact architecture
 
 SHA-256:
-ARCHITECTURE 2.7 `3e88843fa36a76f04cac8e82795b100a2eeb9ce9cc78dfdb1c881ad1022fd79c`
+ARCHITECTURE 2.8 `2417f1880fb8c59323a16f6fbdd95e55674e750b77fa556771be8619e264e488`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
-Order046-a;history:root section18.9.
+Order047-a;history:root section18.10.
 oap/governance/MANIFEST.json.
 Ambiguity:stop affected work,ask strategy.
 
@@ -139,16 +139,7 @@ malformed/over-limit means one-way raw,pending bytes flushed once in order.Prese
 fields,including IDs,usage,annotations/citations,reasoning and same-named user metadata.
 Metadata-only removal never sets changed/text-edit.
 A-LIMIT-01. Finite independent budgets;invalid defaults refuse pre-bind.Intake strict2,000,000B(413)/transparent256MiB(chunked allowed,absent Content-Length empty,bad framing400 REQUEST_FRAMING_INVALID);main hard capture8,000,000B.Main socket/body,response-header,setup,intake,delivery each30s(CONCEPT_TIMEOUT/HEADER_TIMEOUT/SETUP_TIMEOUT/REQUEST_TIMEOUT/DELIVERY_TIMEOUT);prefix writes cumulative active time,tail fresh anchor.Each review exchange fresh absolute timeout_seconds15s;CONCEPT_REVIEWER_TIMEOUT overrides file,equally pre-bind validated.Admission1 active+16 waiting/2s wait503;analysis32768cp/131072UTF-8B.Review defaults:T1/context240cp per side/prompt16384cp/output1536tokens/request+response32768B(positive int<=4294967295,parent AND owned child/IPC framing/reads).Fixed:target/replacement<=128cp,replacement<=8words,proposalJSON<=8192cp.Pandoc input<=1,000,000B/output<=32,000,000B/10s/finite nodes.No overall request deadline;independent phase clocks,budget increase enables no retry.<=B fresh sequential isolated batches,one in flight;default summed B*timeout<=480s is waiting budget,not total latency.
-A-CONFIG-01. Pre listener/model/corpus:load once immutable ten-field [review] policy
-from CONCEPT_CONFIG when set,else ONLY adjacent repair-proxy.toml;no search/hot
-reload.Missing/unreadable/malformed/invalid-UTF8,unknown section/key,wrong type
-(integers;timeout int/float;post_llm_verification exact bool),nonpositive/nonfinite
-bounds or unknown effort
--> fixed value/secret-free pre-bind refusal.SAME effective instance to engine/reviewer.
-post_llm_verification default true;false mode:A-ACCEPT-02;never on wire.
-reasoning_effort=low;reviewer-only wire reasoning.effort exact.Names
-none/minimal/low/medium/high/xhigh/max,backend-dependent,never silently downgrade/omit.Main reasoning/budgets and external
-credential/endpoint/model/profile/auth environment unchanged.
+A-CONFIG-01. Prebind/model/corpus:snapshot immutable [review] once,CONCEPT_CONFIG else adjacent repair-proxy.toml;SAME policy engine/reviewer,no search/hotreload. prompt_file:nonblank str,absolute/relative TOML;omitted=shipped reviewer-prompt.txt. Read bounded UTF8 nonblank text,trim one final LF;no literal/fallback. Missing/unreadable/malformed/UTF8/blank/nonregular/oversize,unknown section/key/type/effort,nonpositive/nonfinite -> fixed secret-free prebind refusal. Ints reject bool;timeout number;post_llm_verification exactbool=true,false:A-ACCEPT-02,not wire. reasoning_effort=low -> reasoning.effort exact;none/minimal/low/medium/high/xhigh/max;backend-dependent,no downgrade/omit. Main reasoning/budgets,credential/endpoint/model/profile/auth env unchanged.
 A-FAIL-01. Admission full/2s wait:content-free503 pre-intake.Intake framing400/413;short400 REQUEST_BODY_INCOMPLETE;deadline408 REQUEST_INTAKE_TIMEOUT;contract400 invalid_request;all zero main.Main setup/header/capture/short declared body:502 protocol error before emission,no repair;after emission quiet close/no invented terminal.Strict also502 incomplete SSE/malformed JSON/over-limit/mode mismatch;transparent §5.3 tail/byte-identical/raw fallback/actual content type.Any batch preparation/transport/structural/incomplete failure stops later batches,discards proposals,delivers completed original;logprobs rule retained.Cancel pre-main:zero main/review;before each review dispatch:no new child,retain attempt ledger/captured main;mid-phase reap child/close corpus+cursor/join guards/quiet abort.Exactly one content-free observation/request:actual owned dispatch attempts0..B at real boundary+known-or-unknown aggregate,even abort,no carryover.Pre-dispatch failure adds no attempt;between completed known calls cancellation retains known aggregate.
 A-DETAIL-01. Automatic llm_language_repair on supported safely completed200 plain answers:JSONroot/terminal response.completed.response once,even zeroeligible/review/edits(exact original_text,edits[]).No opt-in/switch/extra call.Legacy X-LLM-Language-Repair-Details:never parse/validate;strip case-insensitively ALL routes,presence/values/duplicates identical;never reviewer/history/logs.Schema/reasons:repair_details.py.Immutable final ledger only,no diff/search/candidate/trace inference.Actual part indices;original/repaired half-open UnicodeCP.Sorted spans:A-SPAN-01/A-ACCEPT-02/A-PATCH-01,arithmetic offsets+composition/delivered-slice proof.Reset begin/abort;drain normal independently of trace/usage.Cap1,048,576B worst-ASCII JSON;cheap pre-copy bounds+exact size.Fixed proof/size/root-collision unavailable(legacy engine without outcome);reserved root only,no partial data.Unsupported paths and answer/review/usage/budget/logprobs/control semantics unchanged;cancel:A-FAIL-01.No recursive user-data deletion.
 ## Governance

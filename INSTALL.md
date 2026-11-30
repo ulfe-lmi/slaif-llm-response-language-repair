@@ -319,12 +319,39 @@ configured bounds.
 | `timeout_seconds` | seconds | 15.0 | Absolute whole-exchange deadline for ONE batch; re-anchored per batch. |
 | `reasoning_effort` | name | `"low"` | Reviewer-only wire field, sent as `reasoning = { "effort": … }`. |
 | `post_llm_verification` | boolean | `true` | Post-LLM corpus linguistic approval switch; `false` skips ONLY that approval at both acceptance stages. Every structural guard stays mandatory. |
+| `prompt_file` | path | *(shipped file)* | Active reviewer instruction file: absolute, or relative to the selected TOML file's directory. Omitted key uses the shipped `reviewer-prompt.txt`; no fallback. |
 
 Standard effort names: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 `max`. The value is sent exactly as configured; whether the backend
 accepts it, and how it interprets it, depends on the selected model. A
 rejected effort is never silently downgraded or omitted — that batch fails
 and the completed original is delivered.
+
+**Reviewer instruction file.** The active reviewer instruction is loaded
+once at startup from a file, never from baked-in code: by default the
+shipped `concept-verification/reviewer-prompt.txt`, or an operator
+file selected with `prompt_file`. `prompt_file` accepts an absolute
+path, or a path relative to the selected TOML file's directory (never
+the process working directory). Omit the key to keep the shipped
+prompt; older external TOMLs that omit it work unchanged. The file is
+UTF-8 text; at most one terminal newline is file format, not
+instruction. A missing, unreadable or non-regular file, invalid UTF-8,
+blank content, or content over the configured `max_prompt_codepoints`
+refuses startup with a fixed content-free reason — there is no
+baked-in instruction and no fallback, and an invalid explicit selection
+never substitutes the default. Whatever the wording says, the machine
+protection stays mandatory: the batch-v1 target framing, the raw-JSON
+only reply contract, the strict response schema, the exact original
+spans/protection and every configured bound still apply. To use your
+own instruction, set the key in the selected `[review]` table and
+restart the proxy (no hot reload):
+
+```toml
+[review]
+prompt_file = "/absolute/path/to/my-reviewer-prompt.txt"
+# or, relative to the selected TOML file's directory:
+# prompt_file = "my-reviewer-prompt.txt"
+```
 
 **Post-LLM linguistic verification.** `post_llm_verification` is an exact
 boolean. The default `true` keeps the current strict behavior: after the
