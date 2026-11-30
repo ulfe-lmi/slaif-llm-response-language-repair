@@ -52,6 +52,7 @@ sys.path.insert(0, str(ROOT))
 import composed_validation  # noqa: E402
 import proxy  # noqa: E402
 import repair_details  # noqa: E402
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from review_policy import DEFAULT_POLICY, ReviewPolicy  # noqa: E402
 from tests.test_reasoning_streaming import (  # noqa: E402
@@ -2238,7 +2239,13 @@ class DetailsComposedRollbackTests(_DetailsCase):
         observations: list[tuple[str, tuple, frozenset[int]]] = []
 
         def observing_validate(
-            original, records, corpus, intervals, *, post_llm_verification: bool = True
+            original,
+            records,
+            corpus,
+            intervals,
+            *,
+            post_llm_verification: bool = True,
+            protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
         ):
             result = real_validate(
                 original,
@@ -2246,6 +2253,7 @@ class DetailsComposedRollbackTests(_DetailsCase):
                 corpus,
                 intervals,
                 post_llm_verification=post_llm_verification,
+                protection=protection,
             )
             observations.append((original, tuple(records), result))
             return result

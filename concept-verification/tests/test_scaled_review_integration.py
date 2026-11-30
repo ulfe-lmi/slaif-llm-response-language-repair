@@ -58,6 +58,7 @@ sys.path.insert(0, str(ROOT))
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 import review_policy  # noqa: E402
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy  # noqa: E402
 from qwen_client import ResponsesReviewer, _REVIEW_WORKER_PATH  # noqa: E402
 from tests.test_responses_contract import _json_completed  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
@@ -2612,7 +2613,13 @@ class CrossBatchInteractionTests(_ScaledHarnessCase):
         observations: list[tuple[str, tuple, frozenset[int]]] = []
 
         def observing_validate(
-            original, records, corpus, intervals, *, post_llm_verification: bool = True
+            original,
+            records,
+            corpus,
+            intervals,
+            *,
+            post_llm_verification: bool = True,
+            protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
         ):
             result = real_validate(
                 original,
@@ -2620,6 +2627,7 @@ class CrossBatchInteractionTests(_ScaledHarnessCase):
                 corpus,
                 intervals,
                 post_llm_verification=post_llm_verification,
+                protection=protection,
             )
             observations.append((original, tuple(records), result))
             return result
