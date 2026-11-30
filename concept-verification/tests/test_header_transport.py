@@ -93,6 +93,7 @@ import header_transport  # noqa: E402
 import proxy  # noqa: E402
 from config import MAIN_HEADER_TIMEOUT_SECONDS  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from tests.test_capture_transport import (  # noqa: E402
     _BUILD_UNIGRAM,
     CLEAN,
@@ -107,6 +108,7 @@ from tests.test_capture_transport import (  # noqa: E402
     _with_content_length,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _json_completed,
     _review_payload,
 )
@@ -635,6 +637,7 @@ class _HeaderHarness:
         *,
         body_budget: float = 5.0,
         header_budget: float | None = None,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "header.sqlite"
@@ -649,13 +652,20 @@ class _HeaderHarness:
             )
             thread.start()
             self.threads.append(thread)
+        # Legacy multi-target fixture (order 046-c D0): the SAME
+        # documented TWO_TARGET_FIXTURE_POLICY default goes to BOTH
+        # real constructors; an explicit caller policy always wins
+        # and the product DEFAULT_POLICY is untouched.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_server.server_port}/v1",
             "test-model",
             timeout=5.0,
             api_key="fake-review-key",
+            policy=policy,
         )
-        self.engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        self.engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy
+        )
         self.engine_calls: list[str] = []
         base_repair = self.engine.repair
 

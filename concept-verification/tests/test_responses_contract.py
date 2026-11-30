@@ -23,6 +23,7 @@ import threading
 import unittest
 from collections.abc import Callable
 from contextlib import redirect_stderr
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import cast
@@ -55,6 +56,14 @@ from tests.test_review_batch import (  # noqa: E402
 
 _MAIN_KEY = "main-key-synthetic"
 _REVIEW_KEY = "review-key-synthetic"
+# Legacy multi-span PROTOCOL fixture policy (order 046-b D0): the
+# shared protocol harness's scripted fake payloads are two-target
+# based (t0 AND t1 results), so this fixture default explicitly
+# requests two targets per review call.  This is a TEST FIXTURE
+# policy, never the product default: the actual runtime default
+# stays DEFAULT_POLICY (one span per review call) and any explicit
+# caller policy always wins.
+TWO_TARGET_FIXTURE_POLICY = replace(DEFAULT_POLICY, targets_per_call=2)
 # All words are in the tiny test lexicon: a valid completed answer with
 # zero detector candidates, hence zero review calls (established by
 # EngineBatchTests.test_no_candidates_zero_calls).
@@ -203,12 +212,17 @@ def _review_payload(
 
 
 class _Harness:
-    """One real proxy instance with recording fake main/review upstreams."""
+    """One real proxy instance with recording fake main/review upstreams.
+
+    Legacy multi-span fixture contract (order 046-b D0): the scripted
+    two-target fake payloads require the documented
+    TWO_TARGET_FIXTURE_POLICY default; an explicit caller policy
+    always wins and the product DEFAULT_POLICY is never touched."""
 
     def __init__(
         self,
         usage_observer: Callable[[dict[str, object]], None] | None = None,
-        policy: ReviewPolicy = DEFAULT_POLICY,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

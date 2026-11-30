@@ -74,6 +74,7 @@ sys.path.insert(0, str(ROOT))
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
     _FakeUpstream,
     _build_corpus,
@@ -81,7 +82,10 @@ from tests.test_review_batch import (  # noqa: E402
     _prop,
     _real_spec,
 )
-from tests.test_responses_contract import _review_payload  # noqa: E402
+from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
+    _review_payload,
+)
 
 # ---------------------------------------------------------------------------
 # Synthetic fixtures (no live text; all words corpus-known where the
@@ -566,7 +570,8 @@ class _ReasoningHarness:
 
     def __init__(self, review_payload: bytes = b"{}", *,
                  capture_timeout: float = 15.0,
-                 delivery_timeout: float = 15.0) -> None:
+                 delivery_timeout: float = 15.0,
+                 policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = _build_corpus(Path(self.temp.name))
         _StreamUpstream.before = b""
@@ -593,10 +598,16 @@ class _ReasoningHarness:
             ("127.0.0.1", 0), _StreamUpstream)
         self.review_server = _QuietThreadingHTTPServer(
             ("127.0.0.1", 0), _FakeUpstream)
+        # Legacy multi-target fixture (order 046-c D0): the SAME
+        # documented TWO_TARGET_FIXTURE_POLICY default goes to BOTH
+        # real constructors; an explicit caller policy always wins
+        # and the product DEFAULT_POLICY is untouched.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_server.server_port}/v1",
-            "test-model", timeout=5.0, api_key="review-key-synthetic")
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+            "test-model", timeout=5.0, api_key="review-key-synthetic",
+            policy=policy)
+        engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy)
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),
             f"http://127.0.0.1:{self.upstream_server.server_port}",

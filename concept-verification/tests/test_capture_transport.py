@@ -92,7 +92,9 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 from proxy import ProxyError, _bounded_read  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _json_completed,
     _review_payload,
 )
@@ -688,7 +690,11 @@ class _CaptureHarness:
     capture rather than mere HTTP-call absence.
     """
 
-    def __init__(self, budget: float = 5.0) -> None:
+    def __init__(
+        self,
+        budget: float = 5.0,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
+    ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "capture.sqlite"
         _build_db(self.db, unigram=_BUILD_UNIGRAM)
@@ -699,13 +705,20 @@ class _CaptureHarness:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             self.threads.append(thread)
+        # Legacy multi-target fixture (order 046-c D0): the SAME
+        # documented TWO_TARGET_FIXTURE_POLICY default goes to BOTH
+        # real constructors; an explicit caller policy always wins
+        # and the product DEFAULT_POLICY is untouched.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_server.server_port}/v1",
             "test-model",
             timeout=5.0,
             api_key="fake-review-key",
+            policy=policy,
         )
-        self.engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        self.engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy
+        )
         self.engine_calls: list[str] = []
         base_repair = self.engine.repair
 

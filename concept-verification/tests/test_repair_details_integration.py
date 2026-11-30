@@ -53,7 +53,7 @@ import composed_validation  # noqa: E402
 import proxy  # noqa: E402
 import repair_details  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
-from review_policy import DEFAULT_POLICY  # noqa: E402
+from review_policy import DEFAULT_POLICY, ReviewPolicy  # noqa: E402
 from tests.test_reasoning_streaming import (  # noqa: E402
     _ANSWER,
     _CANARY,
@@ -70,7 +70,10 @@ from tests.test_reasoning_streaming import (  # noqa: E402
     _stream_payloads,
     _StreamUpstream,
 )
-from tests.test_responses_contract import _json_completed  # noqa: E402
+from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
+    _json_completed,
+)
 from tests.test_review_batch import (  # noqa: E402
     _build_corpus,
     _contract_body,
@@ -542,6 +545,7 @@ class _SseDetailsHarness:
         review_usage: list[dict[str, int] | None] | None = None,
         capture_timeout: float = 15.0,
         delivery_timeout: float = 15.0,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = _build_corpus(Path(self.temp.name))
@@ -570,12 +574,19 @@ class _SseDetailsHarness:
             "sse-review-upstream", self.reviewer.handler()
         )
         self.review_server.start()
+        # Legacy multi-target fixture (order 046-c D0): the SAME
+        # documented TWO_TARGET_FIXTURE_POLICY default goes to BOTH
+        # real constructors; an explicit caller policy always wins
+        # and the product DEFAULT_POLICY is untouched.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_server.port}/v1",
             "test-model",
             api_key="fake-key",
+            policy=policy,
         )
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy
+        )
         self.upstream_server = _QuietThreadingHTTPServer(
             ("127.0.0.1", 0), _StreamUpstream
         )
@@ -754,7 +765,12 @@ class DetailsHeaderMatrixTests(_DetailsCase):
 
     def test_header_absent_automatic_complete(self) -> None:
         answer = _SHORT
-        self.harness = _Harness(answer, self.records, self.observed)
+        self.harness = _Harness(
+            answer,
+            self.records,
+            self.observed,
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, [])
         self.assertEqual(status, 200)
@@ -787,7 +803,12 @@ class DetailsHeaderMatrixTests(_DetailsCase):
 
     def test_header_zero_value_behavior_identical(self) -> None:
         answer = _SHORT
-        self.harness = _Harness(answer, self.records, self.observed)
+        self.harness = _Harness(
+            answer,
+            self.records,
+            self.observed,
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, ["0"])
         self.assertEqual(status, 200)
@@ -903,7 +924,12 @@ class DetailsHeaderEquivalenceTests(_DetailsCase):
             (["1", "1"], _DETAILS_HEADER),
             (["1"], "x-llm-language-repair-details"),
         ):
-            self.harness = _Harness(_SHORT, self.records, self.observed)
+            self.harness = _Harness(
+                _SHORT,
+                self.records,
+                self.observed,
+                policy=TWO_TARGET_FIXTURE_POLICY,
+            )
             harness = self.harness
             status, _headers, body = _strict_exchange_details(
                 harness, values, name=name
@@ -995,7 +1021,12 @@ class DetailsHeaderOnMatrixTests(_DetailsCase):
         # extension is present with the exact content either way
         # (automatic under order 044-a).
         answer = _SHORT
-        self.harness = _Harness(answer, self.records, self.observed)
+        self.harness = _Harness(
+            answer,
+            self.records,
+            self.observed,
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
         harness = self.harness
         status, _headers, body = _strict_exchange_details(harness, [" 1 "])
         self.assertEqual(status, 200)
@@ -1342,6 +1373,7 @@ class DetailsSchemaEdgeTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         _swap_main_payload(harness, payload)
@@ -1433,6 +1465,7 @@ class DetailsSchemaEdgeTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         _swap_main_payload(harness, payload)
@@ -1471,6 +1504,7 @@ class DetailsSchemaEdgeTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         _swap_main_payload(harness, payload)
@@ -2064,6 +2098,7 @@ class DetailsStrictSseTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         payloads = _stream_payloads(answer)
@@ -2124,6 +2159,7 @@ class DetailsStrictSseTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         payloads = _stream_payloads(answer)
@@ -2201,8 +2237,16 @@ class DetailsComposedRollbackTests(_DetailsCase):
         real_validate = composed_validation.validate_composed
         observations: list[tuple[str, tuple, frozenset[int]]] = []
 
-        def observing_validate(original, records, corpus, intervals):
-            result = real_validate(original, records, corpus, intervals)
+        def observing_validate(
+            original, records, corpus, intervals, *, post_llm_verification: bool = True
+        ):
+            result = real_validate(
+                original,
+                records,
+                corpus,
+                intervals,
+                post_llm_verification=post_llm_verification,
+            )
             observations.append((original, tuple(records), result))
             return result
 
@@ -2328,6 +2372,7 @@ class DetailsMappingFaultTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         _swap_main_payload(harness, payload)
@@ -2403,6 +2448,7 @@ class DetailsMappingFaultTests(_DetailsCase):
             self.records,
             self.observed,
             review_usage=[dict(_U1)],
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         harness = self.harness
         engine = harness.proxy_server.engine

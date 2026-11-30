@@ -72,11 +72,18 @@ from qwen_client import ResponsesReviewer, ReviewerError  # noqa: E402
 from review_policy import (  # noqa: E402
     DEFAULT_MAX_PROMPT_CODEPOINTS,
     DEFAULT_POLICY,
+    ReviewPolicy,
 )
 
 from corpus import Corpus  # noqa: E402
 
 TEXT = "To je presenetliv zapisano, to je presenetliv zapisano."
+
+# Explicit old-batch fixture (owner steering 2026-11-30: the shipped
+# default is ONE target per review call): the fixtures below
+# intentionally exercise the multi-target-per-call batch behavior, so
+# they pin the explicit two-target policy instead of the default.
+TWO_TARGET_POLICY = replace(DEFAULT_POLICY, targets_per_call=2)
 
 
 def _real_spec() -> PandocSpec:
@@ -150,7 +157,7 @@ def _envelope(inner: str, *, status: str = "completed", etype: str = "response",
 
 class PrepareTargetsTests(unittest.TestCase):
     def test_valid_two_occurrences_keep_order_and_context(self) -> None:
-        targets = prepare_targets(TEXT, _occurrences(TEXT), ())
+        targets = prepare_targets(TEXT, _occurrences(TEXT), (), TWO_TARGET_POLICY)
         self.assertIsNotNone(targets)
         targets = cast(tuple[BatchTarget, ...], targets)
         self.assertEqual(len(targets), 2)
@@ -212,12 +219,15 @@ class PrepareTargetsTests(unittest.TestCase):
         text = ", ".join(f"To je {word} zapisano" for _ in range(REVIEW_BATCH_MAX_ITEMS + 1)) + "."
         occurrences = _occurrences(text, word)
         self.assertEqual(len(occurrences), REVIEW_BATCH_MAX_ITEMS + 1)
-        # The intended cap regression keeps the EXPLICIT old 4-target
-        # policy (order 045-a: the default is 20, which admits these
-        # five occurrences in one batch).
+        # The intended cap regression keeps the EXPLICIT 4-target
+        # policy; the admission side pins the PREVIOUS shipped default
+        # (order 045-a: twenty targets per call) explicitly, because
+        # the current shipped default is one target per call (owner
+        # steering 2026-11-30).
         old_four = replace(DEFAULT_POLICY, targets_per_call=4)
+        old_twenty = replace(DEFAULT_POLICY, targets_per_call=20)
         self.assertIsNone(prepare_targets(text, occurrences, (), old_four))
-        self.assertIsNotNone(prepare_targets(text, occurrences, ()))
+        self.assertIsNotNone(prepare_targets(text, occurrences, (), old_twenty))
 
     def test_grapheme_sensitive_target_rejected(self) -> None:
         text = "To je presenetli\u034fv zapisano."
@@ -234,7 +244,7 @@ class PrepareTargetsTests(unittest.TestCase):
 
 class BuildPromptTests(unittest.TestCase):
     def test_prompt_frames_targets_as_json(self) -> None:
-        targets = prepare_targets(TEXT, _occurrences(TEXT), ())
+        targets = prepare_targets(TEXT, _occurrences(TEXT), (), TWO_TARGET_POLICY)
         prompt = build_prompt(cast(tuple[BatchTarget, ...], targets))
         self.assertIsNotNone(prompt)
         prompt = cast(str, prompt)
@@ -523,7 +533,10 @@ class TransportTests(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/v1", "test-model", timeout=2.0,
             api_key="fake-key",
         )
-        self.targets = prepare_targets(TEXT, _occurrences(TEXT), ()) or ()
+        self.targets = (
+            prepare_targets(TEXT, _occurrences(TEXT), (), TWO_TARGET_POLICY)
+            or ()
+        )
 
     def tearDown(self) -> None:
         self.server.shutdown()
@@ -689,7 +702,16 @@ class EngineBatchTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _engine(self, reviewer: object) -> RepairEngine:
-        return RepairEngine(self.db, reviewer, pandoc=_real_spec())  # type: ignore[arg-type]
+        # Explicit two-target-per-call old-batch fixture (owner steering
+        # 2026-11-30: shipped default is one target per call): this class
+        # intentionally exercises the multi-target-per-call batch
+        # behavior, so the engine carries the explicit policy.
+        return RepairEngine(
+            self.db,
+            reviewer,  # type: ignore[arg-type]
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_POLICY,
+        )
 
     def test_two_targets_one_request_both_accepted(self) -> None:
         reviewer = _ScriptedBatchReviewer(_replace_all)
@@ -2132,7 +2154,13 @@ class SseHttpTests(unittest.TestCase):
             server.server_close()
         self.temp.cleanup()
 
-    def _round_trip(self, source: bytes, reviewer: _ScriptedBatchReviewer) -> bytes:
+    def _round_trip(
+        self,
+        source: bytes,
+        reviewer: _ScriptedBatchReviewer,
+        *,
+        policy: ReviewPolicy | None = None,
+    ) -> bytes:
         import proxy
 
         _EphemeralUpstream.source = source
@@ -2141,7 +2169,12 @@ class SseHttpTests(unittest.TestCase):
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
         thread.start()
         self.threads.append(thread)
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            self.db,
+            reviewer,
+            pandoc=_real_spec(),
+            policy=policy if policy is not None else DEFAULT_POLICY,
+        )
         proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0), f"http://127.0.0.1:{upstream.server_port}", engine
         )
@@ -2198,7 +2231,7 @@ class SseHttpTests(unittest.TestCase):
     def test_http_two_targets_one_review_round_trip(self) -> None:
         reviewer = _ScriptedBatchReviewer(_replace_all)
         source = _sse_delta("m", TEXT) + _sse_completed()
-        result = self._round_trip(source, reviewer)
+        result = self._round_trip(source, reviewer, policy=TWO_TARGET_POLICY)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
         # Order 044-a: the raw typo survives only as the metadata's
         # original_text occurrences; every delivered answer copy is
@@ -2309,7 +2342,7 @@ class SseHttpTests(unittest.TestCase):
 
         reviewer = _ScriptedBatchReviewer(keep_only)
         source = _sse_delta("m", TEXT) + _sse_completed()
-        result = self._round_trip(source, reviewer)
+        result = self._round_trip(source, reviewer, policy=TWO_TARGET_POLICY)
         self.assertEqual(reviewer.calls, 1)
         _assert_zero_edit_terminal(result, source, TEXT, self)
 
@@ -2319,7 +2352,7 @@ class SseHttpTests(unittest.TestCase):
         # original text remains.
         reviewer = _ScriptedBatchReviewer(_replace_all)
         source = SseGuardTests._canonical_stream(TEXT)
-        result = self._round_trip(source, reviewer)
+        result = self._round_trip(source, reviewer, policy=TWO_TARGET_POLICY)
         self.assertEqual(reviewer.calls, 1)
         # Order 044-a: the raw typo survives only as the metadata's
         # original_text occurrences; every delivered answer copy is
@@ -2373,7 +2406,7 @@ class SseHttpTests(unittest.TestCase):
 
         reviewer = _ScriptedBatchReviewer(keep_only)
         source = _tc_baseline(TEXT)
-        result = self._round_trip(source, reviewer)
+        result = self._round_trip(source, reviewer, policy=TWO_TARGET_POLICY)
         self.assertEqual(reviewer.calls, 1)
         _assert_zero_edit_terminal(result, source, TEXT, self)
 
@@ -2592,7 +2625,13 @@ class CompositionChainTests(unittest.TestCase):
         self.review_server.server_close()
         self.temp.cleanup()
 
-    def _chain(self, source: bytes, review_payload: bytes) -> bytes:
+    def _chain(
+        self,
+        source: bytes,
+        review_payload: bytes,
+        *,
+        policy: ReviewPolicy | None = None,
+    ) -> bytes:
         import proxy
 
         _FakeUpstream.recorded = []
@@ -2611,7 +2650,12 @@ class CompositionChainTests(unittest.TestCase):
             timeout=5.0,
             api_key="fake-key",
         )
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            self.db,
+            reviewer,
+            pandoc=_real_spec(),
+            policy=policy if policy is not None else DEFAULT_POLICY,
+        )
         proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0), f"http://127.0.0.1:{upstream.server_port}", engine
         )
@@ -2640,7 +2684,7 @@ class CompositionChainTests(unittest.TestCase):
         payload = json.dumps(
             _envelope(_valid_inner([_prop("t1"), _prop("t0")])), ensure_ascii=False
         ).encode()
-        result = self._chain(source, payload)
+        result = self._chain(source, payload, policy=TWO_TARGET_POLICY)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
         # Order 044-a: the raw typo survives only as the metadata's
         # original_text occurrences; every delivered answer copy is
@@ -2668,7 +2712,7 @@ class CompositionChainTests(unittest.TestCase):
             _envelope(_valid_inner([_prop("t0"), _prop("t0"), _prop("t1")])),
             ensure_ascii=False,
         ).encode()
-        result = self._chain(source, payload)
+        result = self._chain(source, payload, policy=TWO_TARGET_POLICY)
         # Order 044-a: the invalid batch returns the original answer;
         # the terminal response object carries the automatic metadata
         # with the exact original and EMPTY edits.
@@ -2701,7 +2745,9 @@ class CompositionChainTests(unittest.TestCase):
         # full answer, and the full actual chain makes exactly one review
         # request with four consistent repaired copies.
         source = _tc_baseline(TEXT)
-        result = self._chain(source, self._valid_payload())
+        result = self._chain(
+            source, self._valid_payload(), policy=TWO_TARGET_POLICY
+        )
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         # Order 044-a: the raw typo survives only as the metadata's
         # original_text occurrences; every delivered answer copy is
@@ -2779,7 +2825,9 @@ class CompositionChainTests(unittest.TestCase):
             ),
             self._reasoning_then_message_completed(TEXT),
         )
-        result = self._chain(source, self._valid_payload())
+        result = self._chain(
+            source, self._valid_payload(), policy=TWO_TARGET_POLICY
+        )
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
         # Order 044-a: the raw typo survives only as the metadata's
@@ -2856,7 +2904,9 @@ class CompositionChainTests(unittest.TestCase):
             ),
             self._reasoning_then_message_completed(TEXT),
         )
-        result = self._chain(source, self._valid_payload())
+        result = self._chain(
+            source, self._valid_payload(), policy=TWO_TARGET_POLICY
+        )
         self.assertEqual(len(_FakeUpstream.recorded), 1)
         self.assertIn(b"To je tako zapisano, to je tako zapisano.", result)
         # Order 044-a: the raw typo survives only as the metadata's
@@ -2985,7 +3035,7 @@ class CompositionChainTests(unittest.TestCase):
             _envelope(_valid_inner([_prop("t0"), _prop("t0"), _prop("t1")])),
             ensure_ascii=False,
         ).encode()
-        result = self._chain(source, payload)
+        result = self._chain(source, payload, policy=TWO_TARGET_POLICY)
         _assert_zero_edit_terminal(result, source, TEXT, self)
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 

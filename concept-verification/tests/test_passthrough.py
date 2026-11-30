@@ -21,6 +21,7 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _CLEAN_ANSWER,
     _EDIT_T0_KEEP_T1,
     _TEXT_EDITED_T0,
@@ -105,13 +106,20 @@ class PassthroughTests(unittest.TestCase):
         _FakeUpstream.payload = _review_payload(_EDIT_T0_KEEP_T1)
         self.main = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
         self.review = ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)
+        # Legacy two-target passthrough fixture (order 046-d): the
+        # scripted _EDIT_T0_KEEP_T1 payload carries two selected
+        # IDs, so the SAME explicit TWO_TARGET_FIXTURE_POLICY
+        # object goes to both real constructors; the product
+        # DEFAULT_POLICY stays untouched.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review.server_port}/v1",
             "synthetic",
             api_key="review-key",
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         engine = proxy.RepairEngine(
-            _build_corpus(Path(self.temp.name)), reviewer, pandoc=_real_spec()
+            _build_corpus(Path(self.temp.name)), reviewer,
+            pandoc=_real_spec(), policy=TWO_TARGET_FIXTURE_POLICY,
         )
         self.proxy = proxy.ConceptProxy(
             ("127.0.0.1", 0),

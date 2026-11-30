@@ -43,6 +43,7 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 import request_admission as ra  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import DEFAULT_POLICY, ReviewPolicy  # noqa: E402
 from tests.test_capture_transport import _BUILD_UNIGRAM, CLEAN  # noqa: E402
 from tests.test_client_transport import (  # noqa: E402
     _drain,
@@ -55,6 +56,7 @@ from tests.test_header_transport import (  # noqa: E402
     _DummyEngine,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _json_completed,
     _MainUpstream,
     _review_payload,
@@ -189,7 +191,9 @@ class _AdmissionHarness:
         wait_seconds: float = 2.0,
         usage_observer: Callable[[dict[str, object]], None] | None = None,
         main_handler: type[BaseHTTPRequestHandler] = _DelayedMain,
+        policy: ReviewPolicy | None = None,
     ) -> None:
+        policy = policy if policy is not None else DEFAULT_POLICY
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "admission.sqlite"
         _build_db(self.db, unigram=_BUILD_UNIGRAM)
@@ -217,8 +221,11 @@ class _AdmissionHarness:
             "test-model",
             timeout=5.0,
             api_key="fake-key",
+            policy=policy,
         )
-        self.engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        self.engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy
+        )
         with (
             mock.patch.object(config, "PROXY_MAX_QUEUED_REQUESTS", max_queued),
             mock.patch.object(config, "PROXY_QUEUE_WAIT_SECONDS", wait_seconds),
@@ -1979,7 +1986,10 @@ class AdmissionProxyTests(unittest.TestCase):
 
     def test_two_admitted_requests_usage_and_body_fidelity(self) -> None:
         observer: list[dict[str, object]] = []
-        harness = _AdmissionHarness(usage_observer=observer.append)
+        harness = _AdmissionHarness(
+            usage_observer=observer.append,
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
         try:
             # Request 1: useful repair - main returns the suspect
             # completed JSON and the real engine (qualified Pandoc,

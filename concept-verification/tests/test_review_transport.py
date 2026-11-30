@@ -32,6 +32,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -49,6 +50,7 @@ from batch_review import (  # noqa: E402
     REASON_INVALID_ENCODING,
     REASON_MISSING_ID,
     BatchTarget,
+    DEFAULT_POLICY,
     build_prompt,
     build_request_body,
     prepare_targets,
@@ -58,6 +60,7 @@ from config import (  # noqa: E402
     REVIEWER_HTTP_TIMEOUT_SECONDS,
 )
 from qwen_client import ResponsesReviewer, ReviewerError  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from tests.test_capture_transport import (  # noqa: E402
     _BUILD_UNIGRAM,
     CLEAN,
@@ -83,7 +86,14 @@ from tests.test_review_batch import (  # noqa: E402
 from tests.test_runtime_corpus import _build_db  # noqa: E402
 
 WORKER_PATH = ROOT / "review_worker.py"
-TARGETS: tuple[BatchTarget, ...] = prepare_targets(TEXT, _occurrences(TEXT), ()) or ()
+# Explicit old-batch fixture (owner steering 2026-11-30: the shipped
+# default is ONE target per review call): the transport fixtures
+# intentionally exercise the two-target batch wire behavior, so the
+# module-level targets pin the explicit two-target policy.
+TWO_TARGET_POLICY = replace(DEFAULT_POLICY, targets_per_call=2)
+TARGETS: tuple[BatchTarget, ...] = (
+    prepare_targets(TEXT, _occurrences(TEXT), (), TWO_TARGET_POLICY) or ()
+)
 
 # Trusted accepted-base section constants (order 019-a, "Exact legacy
 # source preservation"); recomputed from the actual candidate bytes.
@@ -1552,16 +1562,24 @@ class ProxyIntegrationTests(unittest.TestCase):
         *,
         timeout: float = 5.0,
         usage_records: list[dict[str, object]] | None = None,
+        policy: ReviewPolicy | None = None,
     ) -> Any:
         import proxy
 
+        # Same effective policy instance to reviewer and engine (the
+        # multi-target fixtures pass the explicit two-target policy; the
+        # default stays the shipped one, owner steering 2026-11-30).
+        effective = policy if policy is not None else DEFAULT_POLICY
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_port}/v1",
             "test-model",
             timeout=timeout,
             api_key="fake-key",
+            policy=effective,
         )
-        engine = proxy.RepairEngine(self.db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=effective
+        )
         proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),
             f"http://127.0.0.1:{main_port}",
@@ -1660,7 +1678,7 @@ class ProxyIntegrationTests(unittest.TestCase):
                     main_port = self._sse_main(_sse_baseline_utf8(USEFUL))
                 else:
                     main_port = self._json_main(_json_completed(USEFUL))
-                proxy_server = self._harness(main_port)
+                proxy_server = self._harness(main_port, policy=TWO_TARGET_POLICY)
                 status, result = self._post(proxy_server.server_port, source=b"", stream=stream)
                 self.assertEqual(status, 200)
                 self.assertEqual(len(_FakeUpstream.recorded), 1)
@@ -1818,7 +1836,7 @@ class ProxyIntegrationTests(unittest.TestCase):
         # Second request: healthy repair with a fresh known usage.
         self._review_main(self._done_review_payload(), delay=2.0)
         main_port = self._sse_main(_sse_baseline_utf8(TEXT))
-        proxy_server = self._harness(main_port, timeout=0.7)
+        proxy_server = self._harness(main_port, timeout=0.7, policy=TWO_TARGET_POLICY)
         status, result = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
         # The timed-out review accepts no edit: the exact original
@@ -1875,7 +1893,9 @@ class ProxyIntegrationTests(unittest.TestCase):
         known = {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12}
         self._review_main(_review_payload([_prop("t1"), _prop("t0")], usage=known))
         main_port = self._sse_main(_sse_baseline_utf8(TEXT))
-        proxy_server = self._harness(main_port, usage_records=records)
+        proxy_server = self._harness(
+            main_port, usage_records=records, policy=TWO_TARGET_POLICY
+        )
         status, _ = self._post(proxy_server.server_port, source=b"", stream=True)
         self.assertEqual(status, 200)
 

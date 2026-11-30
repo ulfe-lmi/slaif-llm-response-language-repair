@@ -87,11 +87,15 @@ _TARGET = "presenetliv"
 # mapping of every wire target.
 _CONTEXT_WINDOW = 240
 
-# Order 045-a: the shipped default is targets_per_call=20.  The
+# Owner steering 2026-11-30 (recorded under order 046-a): the shipped
+# default is now targets_per_call=1 (one span per review call).  The
 # intended four-target / multi-batch regressions below pin the EXPLICIT
 # old policy value (an existing configured file containing 4 remains 4
-# until the operator edits and restarts), never the changed default.
+# until the operator edits and restarts), never the changed default;
+# the twenty-target batch evidence pins the EXPLICIT 20 (the 045-a
+# shipped default) for the same reason.
 _OLD_FOUR_TARGET_POLICY = replace(review_policy.DEFAULT_POLICY, targets_per_call=4)
+_TWENTY_TARGET_POLICY = replace(review_policy.DEFAULT_POLICY, targets_per_call=20)
 
 
 def _long_answer(occurrences: int = 6) -> str:
@@ -939,7 +943,14 @@ class ScaledReviewFirstCheckpointTests(_ScaledHarnessCase):
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
-        self.assertEqual(self._answer_text(body), _expected_repaired(_SHORT))
+        # Actual runtime default (owner steering 2026-11-30, order
+        # 046-a): one span per review call, so the single batch
+        # carries only the FIRST selected occurrence and only that
+        # span is repaired; no fixture policy is passed (this test
+        # proves the real default 1, order 046-b D0).
+        self.assertEqual(
+            self._answer_text(body), _SHORT.replace(_TARGET, _REPLACEMENT, 1)
+        )
         self.assertTrue(harness.main_event.wait(15.0))
         # Exactly one eligible occurrence batch on any epoch.
         self.assertTrue(harness.reviewer.wait_calls(1))
@@ -2265,18 +2276,21 @@ class MultiBatchSuccessTests(_ScaledHarnessCase):
 
 
 class TwentyTargetDefaultTests(_ScaledHarnessCase):
-    """Order 045-a: the ACTUAL shipped/omitted defaults are
-    targets_per_call=20 and max_prompt_codepoints=16384.  These
-    cases pass NO explicit policy (each real constructor keeps its
-    own default) and run the real chain end to end: a sub-1,024
-    code-point original with 20 eligible suspicious occurrences is
-    sent as exactly 20 unique original targets in ONE wire request,
-    including occurrences after the first four, with a valid bounded
-    response and at least one independently accepted exact edit
-    beyond the first four.  On the old default 4 the positive cases
-    fail at actual selection (four targets, not twenty), which is
-    the ordered old-default evidence.  Synthetic fixtures only; no
-    live linguistic-quality claim.
+    """Order 045-a twenty-target batch evidence, kept explicit after
+    owner steering 2026-11-30 (recorded under order 046-a) moved the
+    shipped default to targets_per_call=1: these cases pin the
+    EXPLICIT policy targets_per_call=20 with every other default
+    unchanged (max_prompt_codepoints 16384 included) and run the real
+    chain end to end: a sub-1,024 code-point original with 20
+    eligible suspicious occurrences is sent as exactly 20 unique
+    original targets in ONE wire request, including occurrences after
+    the first four, with a valid bounded response and at least one
+    independently accepted exact edit beyond the first four.  With
+    the old default 4 the positive cases fail at actual selection
+    (four targets, not twenty); with the current shipped default 1
+    they would fail the same way (one target, not twenty) - the
+    explicit 20 fixture preserves the ordered evidence.  Synthetic
+    fixtures only; no live linguistic-quality claim.
     """
 
     _UNIT = "To je presenetliv zapisano."
@@ -2301,7 +2315,9 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
         answer = self._adjacent_units(20)
         spans = _target_spans(answer)
         self.assertEqual(len(spans), 20)
-        harness = _Harness(answer, self.records, self.observed)
+        harness = _Harness(
+            answer, self.records, self.observed, policy=_TWENTY_TARGET_POLICY
+        )
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
@@ -2376,11 +2392,13 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
 
     def test_twenty_one_suspicious_selects_exactly_twenty(self) -> None:
         answer = self._adjacent_units(21)
-        harness = _Harness(answer, self.records, self.observed)
+        harness = _Harness(
+            answer, self.records, self.observed, policy=_TWENTY_TARGET_POLICY
+        )
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
-        # B = 1 at the sub-1,024-code-point gate: the default
+        # B = 1 at the sub-1,024-code-point gate: the explicit-20
         # selection maximum is exactly 20, so the 21st occurrence
         # stays untouched while the first 20 are repaired.
         self.assertEqual(self._answer_text(body), _repaired_first_n(answer, 20))
@@ -2412,7 +2430,10 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
                     if selected == 21
                     else _repaired_first_n(answer, selected)
                 )
-                harness = _Harness(answer, self.records, self.observed)
+                harness = _Harness(
+                    answer, self.records, self.observed,
+                    policy=_TWENTY_TARGET_POLICY,
+                )
                 self.harness = harness
                 try:
                     status, _headers, body = harness.exchange()
@@ -2420,7 +2441,7 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
                     self.assertEqual(
                         self._answer_text(body),
                         expected_text,
-                        "B-scaled selection/repair mismatch at the default 20",
+                        "B-scaled selection/repair mismatch at the explicit 20",
                     )
                     expected_calls = (selected + 19) // 20
                     self.assertTrue(harness.reviewer.wait_calls(expected_calls))
@@ -2430,7 +2451,7 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
                         "actual dispatch count must equal the bounded batches",
                     )
                     # Every dispatched batch stays within the
-                    # twenty targets-per-call default.
+                    # twenty targets-per-call explicit value.
                     for record in harness.reviewer.requests:
                         request_body = json.loads(record["body"].decode("utf-8"))
                         self.assertLessEqual(
@@ -2522,7 +2543,7 @@ class TwentyTargetDefaultTests(_ScaledHarnessCase):
         path = _write_toml(
             Path(self.policy_dir),
             "lower-prompt.toml",
-            "[review]\nmax_prompt_codepoints = 8192\n",
+            "[review]\ntargets_per_call = 20\nmax_prompt_codepoints = 8192\n",
         )
         policy = loader.load_review_policy(path)
         self.assertEqual(policy.max_prompt_codepoints, 8192)
@@ -2590,8 +2611,16 @@ class CrossBatchInteractionTests(_ScaledHarnessCase):
         real_validate = composed_validation.validate_composed
         observations: list[tuple[str, tuple, frozenset[int]]] = []
 
-        def observing_validate(original, records, corpus, intervals):
-            result = real_validate(original, records, corpus, intervals)
+        def observing_validate(
+            original, records, corpus, intervals, *, post_llm_verification: bool = True
+        ):
+            result = real_validate(
+                original,
+                records,
+                corpus,
+                intervals,
+                post_llm_verification=post_llm_verification,
+            )
             observations.append((original, tuple(records), result))
             return result
 
@@ -3137,7 +3166,9 @@ class ConfiguredPolicyWireTests(_ScaledHarnessCase):
             if saved is not None:
                 os.environ["CONCEPT_CONFIG"] = saved
         self.assertEqual(policy.characters_per_call, 1024)
-        self.assertEqual(policy.targets_per_call, 20)
+        # Owner steering 2026-11-30 (recorded under order 046-a):
+        # one span per review call.
+        self.assertEqual(policy.targets_per_call, 1)
         self.assertEqual(policy.context_codepoints, 240)
         self.assertEqual(policy.max_prompt_codepoints, 16384)
         self.assertEqual(policy.max_output_tokens, 1536)
@@ -3426,6 +3457,80 @@ class MainEntrypointConfigTests(_ScaledHarnessCase):
             # Only AFTER the subprocess is stopped/reaped may the
             # selected policy file be deleted.
             tmp.cleanup()
+
+
+
+
+
+class OneTargetDefaultTests(_ScaledHarnessCase):
+    """Owner steering 2026-11-30 (recorded under order 046-a): the
+    shipped/Python default is one span per review call, so the model
+    is not overloaded.  Focused config/default/actual-wire proof:
+    the loaded shipped and Python defaults are 1 (omitted field
+    inherits 1), and the REAL default-policy chain sends exactly one
+    target per review call.  No explicit policy is passed to the
+    wire case; no product DEFAULT_POLICY is monkeypatched.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.policy_temp = tempfile.TemporaryDirectory()
+        self.policy_dir = Path(self.policy_temp.name)
+
+    def tearDown(self) -> None:
+        if self.harness is not None:
+            self.harness.close()
+        self.policy_temp.cleanup()
+
+    def test_shipped_and_python_defaults_are_one_target_per_call(self) -> None:
+        loader = _load_candidate_loader()
+        self.assertEqual(review_policy.DEFAULT_POLICY.targets_per_call, 1)
+        shipped = loader.load_review_policy(review_policy.SHIPPED_CONFIG_PATH)
+        self.assertEqual(shipped.targets_per_call, 1)
+        # An omitted field inherits the documented default (1); the
+        # prompt default stays 16,384 (owner steering changed only
+        # the one numeric field).
+        omitted = loader.load_review_policy(
+            _write_toml(
+                Path(self.policy_dir),
+                "omitted-targets.toml",
+                "[review]\ncontext_codepoints = 240\n",
+            )
+        )
+        self.assertEqual(omitted.targets_per_call, 1)
+        self.assertEqual(omitted.max_prompt_codepoints, 16384)
+        self.assertEqual(omitted.post_llm_verification, True)
+
+    def test_default_policy_sends_exactly_one_target_per_review_call(self) -> None:
+        answer = _long_answer()
+        spans = _target_spans(answer)
+        self.assertEqual(len(spans), 6)
+        harness = _Harness(answer, self.records, self.observed)
+        self.harness = harness
+        status, _headers, body = harness.exchange()
+        self.assertEqual(status, 200)
+        # N = 1025 code points: B = 2 at the default 1,024 unit; the
+        # default selection maximum is B x 1 = 2, so exactly the
+        # first two occurrences are reviewed - one target PER CALL,
+        # in two sequential isolated batches of one.
+        self.assertEqual(
+            self._answer_text(body), _repaired_first_n(answer, 2)
+        )
+        self.assertTrue(harness.reviewer.wait_calls(2))
+        self.assertEqual(len(harness.reviewer.requests), 2)
+        for record in harness.reviewer.requests:
+            request_body = json.loads(record["body"].decode("utf-8"))
+            self.assertEqual(len(harness.reviewer.parse_targets(request_body)), 1)
+        self.assertEqual(
+            self.records,
+            [{"review_calls": 2, "reviewer_usage": "unknown"}],
+        )
+        envelope = json.loads(body.decode("utf-8"))
+        edits = envelope["llm_language_repair"]["edits"]
+        self.assertEqual(
+            {(item["original_start"], item["original_end"]) for item in edits},
+            set(spans[:2]),
+        )
 
 
 if __name__ == "__main__":
