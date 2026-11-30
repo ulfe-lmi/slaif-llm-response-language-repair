@@ -46,6 +46,7 @@ from pandoc_protection import (  # noqa: E402
     ProtectionOutcome,
     protect_with_pandoc,
 )
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
 from review_policy import DEFAULT_POLICY  # noqa: E402
 from runtime_corpus import RuntimeCorpus  # noqa: E402
@@ -142,9 +143,13 @@ class _ObservedEngine:
         real_protect = protect_with_pandoc
         real_ctor = RuntimeCorpus
 
-        def observed_protect(spec: PandocSpec, text: str) -> ProtectionOutcome:
+        def observed_protect(
+            spec: PandocSpec,
+            text: str,
+            policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+        ) -> ProtectionOutcome:
             self.protect_calls.append(1)
-            return real_protect(spec, text)
+            return real_protect(spec, text, policy)
 
         def observed_ctor(index: str | Path) -> RuntimeCorpus:
             self.corpus_attempts.append(1)

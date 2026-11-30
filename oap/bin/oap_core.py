@@ -117,6 +117,7 @@ REPORT_HISTORY_MANIFEST = {
 }
 REPORT_HISTORY_MANIFEST_PATH = "oap/REPORT-HISTORY-INCIDENTS.json"
 HISTORY_CHECK_NAME = "OAP report history"
+FORWARD_RECOVERY_VALIDATION_ERRORS = ("REPORT_CHECK", "REPORT_FIELD")
 FORWARD_RECOVERY_SCHEMA = 1
 
 
@@ -1040,7 +1041,7 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
     implementation_parent = recovery.get("implementation_parent")
     require(COMMIT_RE.fullmatch(str(publication or "")), "RECOVERY_PUBLICATION_COMMIT")
     require(COMMIT_RE.fullmatch(str(implementation_parent or "")), "RECOVERY_IMPLEMENTATION_PARENT")
-    require(recovery.get("validation_error") == "REPORT_CHECK", "RECOVERY_VALIDATION_ERROR")
+    require(recovery.get("validation_error") in FORWARD_RECOVERY_VALIDATION_ERRORS, "RECOVERY_VALIDATION_ERROR")
     require(recovery.get("authority") and meaningful(recovery.get("authority")), "RECOVERY_AUTHORITY")
     require(recovery.get("evidence_scope") and meaningful(recovery.get("evidence_scope")), "RECOVERY_EVIDENCE_SCOPE")
     report_sha = recovery.get("report_sha256")
@@ -1068,12 +1069,14 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
     require(prior_report_meta.get("id") == prior_id, "RECOVERY_REPORT_ID")
     require(prior_report_meta.get("order_path") == order_path, "RECOVERY_REPORT_ORDER")
     require(prior_report_meta.get("implementation_head") == implementation_parent, "RECOVERY_IMPLEMENTATION_PARENT")
-    require(prior_report_meta.get("pr_mode") == prior_order_meta["pr_mode"] and prior_report_meta.get("pr") == prior_order_meta["pr"],
-            "RECOVERY_PRIOR_PR")
+    require(prior_report_meta.get("pr_mode") == prior_order_meta["pr_mode"], "RECOVERY_PRIOR_PR")
+    require(prior_report_meta.get("pr") == new_order["pr"], "RECOVERY_PRIOR_PR")
+    if prior_order_meta["pr_mode"] == "AMEND_EXISTING_PR":
+        require(prior_report_meta.get("pr") == prior_order_meta["pr"], "RECOVERY_PRIOR_PR")
     try:
         validate_report(prior_report["data"], prior_order_meta, prior_order["data"], order_path)
     except OAPError as error:
-        require(error.code == "REPORT_CHECK", "RECOVERY_VALIDATION_ERROR", error.code)
+        require(error.code == recovery.get("validation_error"), "RECOVERY_VALIDATION_ERROR", error.code)
     else:
         raise OAPError("RECOVERY_PRIOR_REPORT_VALID")
 
@@ -1111,7 +1114,7 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
         "id": new_order["id"],
         "prior_id": prior_id,
         "classification": "INVALID_QUARANTINED",
-        "validation_error": "REPORT_CHECK",
+        "validation_error": recovery.get("validation_error"),
         "publication_commit": publication,
         "report_path": report_path,
         "order_path": order_path,
@@ -1665,7 +1668,7 @@ def check_transcript(repo, *, index=False, revision=None, expected_id=None):
         try:
             report = validate_report(data, validated_orders[ident], order_data, order_path)
         except OAPError as error:
-            if error.code != "REPORT_CHECK":
+            if error.code not in FORWARD_RECOVERY_VALIDATION_ERRORS:
                 raise
             links = []
             for candidate in ordered:
