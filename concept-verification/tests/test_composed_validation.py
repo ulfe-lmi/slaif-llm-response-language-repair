@@ -37,6 +37,7 @@ import composed_validation  # noqa: E402
 import config  # noqa: E402
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
+import review_policy  # noqa: E402
 from batch_review import (  # noqa: E402
     BatchProposal,
     BatchResult,
@@ -70,7 +71,6 @@ from tests.test_review_batch import (  # noqa: E402
     _real_spec,
     _tc_baseline,
 )
-import review_policy  # noqa: E402
 
 from corpus import Corpus, Evidence  # noqa: E402
 

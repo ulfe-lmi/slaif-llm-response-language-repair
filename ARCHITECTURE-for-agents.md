@@ -1,7 +1,7 @@
 # Compact architecture
 
 SHA-256:
-ARCHITECTURE 2.7 `730538581f8e05939cff4aa820f716014409707916e39bc7f42eb204927991b6`
+ARCHITECTURE 2.7 `3e88843fa36a76f04cac8e82795b100a2eeb9ce9cc78dfdb1c881ad1022fd79c`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
 Order046-a;history:root section18.9.
 oap/governance/MANIFEST.json.

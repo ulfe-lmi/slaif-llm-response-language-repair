@@ -18,8 +18,8 @@ missing-to-zero default, no quality claim (order 028-a, R8).
 
 from __future__ import annotations
 
-import json
 import dataclasses
+import json
 import sys
 import tempfile
 import time
