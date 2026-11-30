@@ -80,6 +80,7 @@ from tests.test_header_transport import (  # noqa: E402
     _DummyEngine,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _json_completed,
     _MainUpstream,
     _review_payload,
@@ -281,7 +282,9 @@ class _DeliveryHarness:
         main_handler: type[BaseHTTPRequestHandler] = _MainUpstream,
         proxy_factory: ProxyFactory | None = None,
         usage_observer: Callable[[dict[str, object]], None] | None = None,
+        policy: ReviewPolicy | None = None,
     ) -> None:
+        policy = policy if policy is not None else DEFAULT_POLICY
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "delivery.sqlite"
         _build_db(self.db, unigram=_BUILD_UNIGRAM)
@@ -323,9 +326,10 @@ class _DeliveryHarness:
                 "test-model",
                 timeout=5.0,
                 api_key="fake-key",
+                policy=policy,
             )
             self.engine = _ObservedEngine(
-                self.db, reviewer, pandoc=_real_spec()
+                self.db, reviewer, pandoc=_real_spec(), policy=policy
             )
             if proxy_factory is None:
 
@@ -2102,6 +2106,7 @@ class DeliveryChainTests(unittest.TestCase):
                     client_timeout=30.0,
                     main_handler=_DelayedSseMain if stream else _MainUpstream,
                     usage_observer=usage.append,
+                    policy=TWO_TARGET_FIXTURE_POLICY,
                 )
                 try:
                     _FakeUpstream.payload = _review_payload(

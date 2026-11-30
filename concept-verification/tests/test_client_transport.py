@@ -72,6 +72,7 @@ from tests.test_header_transport import (  # noqa: E402
     _DummyEngine,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _Harness,
     _json_completed,
     _MainUpstream,
@@ -207,8 +208,11 @@ class _ObservedEngine(proxy.RepairEngine):
         reviewer: proxy.Reviewer,
         mode: str = "local-context",
         pandoc: PandocSpec | None = None,
+        policy: ReviewPolicy = DEFAULT_POLICY,
     ) -> None:
-        super().__init__(index, reviewer, mode=mode, pandoc=pandoc)
+        super().__init__(
+            index, reviewer, mode=mode, pandoc=pandoc, policy=policy
+        )
         self.repair_calls = []
 
     def repair(self, text: str) -> str:
@@ -223,7 +227,12 @@ class _TimedHarness:
     upstreams.  All owned server and handler threads are actually
     joined with assertions on close."""
 
-    def __init__(self, client_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        client_timeout: float = 5.0,
+        policy: ReviewPolicy | None = None,
+    ) -> None:
+        policy = policy if policy is not None else DEFAULT_POLICY
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "timed.sqlite"
         _build_db(self.db, unigram=_BUILD_UNIGRAM)
@@ -247,8 +256,11 @@ class _TimedHarness:
             "test-model",
             timeout=5.0,
             api_key="fake-key",
+            policy=policy,
         )
-        self.engine = _ObservedEngine(self.db, reviewer, pandoc=_real_spec())
+        self.engine = _ObservedEngine(
+            self.db, reviewer, pandoc=_real_spec(), policy=policy
+        )
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),
             f"http://127.0.0.1:{self.main_server.server_port}",
@@ -1683,7 +1695,10 @@ class ChainProxyTests(unittest.TestCase):
     def test_chain_useful_two_targets_json_and_sse(self) -> None:
         for stream in (False, True):
             with self.subTest(stream=stream):
-                harness = _TimedHarness(client_timeout=5.0)
+                harness = _TimedHarness(
+                    client_timeout=5.0,
+                    policy=TWO_TARGET_FIXTURE_POLICY,
+                )
                 try:
                     _FakeUpstream.payload = _review_payload(
                         [_prop("t0"), _prop("t1")],
@@ -1776,7 +1791,10 @@ class ChainProxyTests(unittest.TestCase):
             harness.close()
 
     def test_chain_incomplete_ingress_zero_then_healthy_next_same_proxy(self) -> None:
-        harness = _TimedHarness(client_timeout=5.0)
+        harness = _TimedHarness(
+            client_timeout=5.0,
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
         try:
             # Incomplete ingress: complete valid JSON prefix 11 bytes
             # short at EOF -> 400, zero main/analysis/review.
@@ -1889,8 +1907,12 @@ class ChainProxyTests(unittest.TestCase):
                 "test-model",
                 timeout=5.0,
                 api_key="fake-key",
+                policy=TWO_TARGET_FIXTURE_POLICY,
             )
-            engine = _ObservedEngine(db, reviewer, pandoc=_real_spec())
+            engine = _ObservedEngine(
+                db, reviewer, pandoc=_real_spec(),
+                policy=TWO_TARGET_FIXTURE_POLICY,
+            )
             proxy_server = proxy.ConceptProxy(
                 ("127.0.0.1", 0),
                 f"http://127.0.0.1:{main_server.server_port}",

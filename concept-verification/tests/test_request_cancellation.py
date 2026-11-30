@@ -49,8 +49,12 @@ import review_transport  # noqa: E402
 import upstream_setup  # noqa: E402
 from batch_review import BatchResult, BatchTarget  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from runtime_corpus import RuntimeCorpus  # noqa: E402
-from tests.test_responses_contract import _json_completed  # noqa: E402
+from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
+    _json_completed,
+)
 from tests.test_review_batch import (  # noqa: E402
     TEXT,
     _build_corpus,
@@ -2438,12 +2442,23 @@ class _ProxyIntegrationTests(unittest.TestCase):
         )
         self.temp.cleanup()
 
-    def _new_reviewer(self, port: int) -> ResponsesReviewer:
+    def _new_reviewer(
+        self,
+        port: int,
+        policy: ReviewPolicy | None = None,
+    ) -> ResponsesReviewer:
+        # Order 046-c: the legacy two-target scripted fixtures pass
+        # the SAME explicit TWO_TARGET_FIXTURE_POLICY here and to the
+        # paired RepairEngine; omitted (None) keeps the real
+        # constructor default (explicit caller policy always wins).
+        args: dict[str, object] = {"api_key": "fake-key"}
+        if policy is not None:
+            args["policy"] = policy
         return ResponsesReviewer(
             f"http://127.0.0.1:{port}/v1",
             "test-model",
             timeout=8.0,
-            api_key="fake-key",
+            **args,
         )
 
     def _start_proxy(
@@ -2501,7 +2516,10 @@ class _ProxyIntegrationTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         records: list[dict[str, object]] = []
         observed = threading.Event()
@@ -2582,7 +2600,10 @@ class _ProxyIntegrationTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         records: list[dict[str, object]] = []
         observed = threading.Event()
@@ -2999,7 +3020,10 @@ class _ProxyIntegrationTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         records: list[dict[str, object]] = []
         observed = threading.Event()
@@ -3230,6 +3254,7 @@ class _ProxyAccountingTests(unittest.TestCase):
                 "test-model",
                 timeout=8.0,
                 api_key="fake-key",
+                policy=TWO_TARGET_FIXTURE_POLICY,
             )
 
             class _PostCompletionCancelReviewer:
@@ -3256,6 +3281,7 @@ class _ProxyAccountingTests(unittest.TestCase):
                 self.db,
                 _PostCompletionCancelReviewer(inner, scope),
                 pandoc=_real_spec(),
+                policy=TWO_TARGET_FIXTURE_POLICY,
             )
             records: list[dict[str, object]] = []
             observed = threading.Event()
@@ -3539,12 +3565,23 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         )
         self.temp.cleanup()
 
-    def _new_reviewer(self, port: int) -> ResponsesReviewer:
+    def _new_reviewer(
+        self,
+        port: int,
+        policy: ReviewPolicy | None = None,
+    ) -> ResponsesReviewer:
+        # Order 046-c: the legacy two-target scripted fixtures pass
+        # the SAME explicit TWO_TARGET_FIXTURE_POLICY here and to the
+        # paired RepairEngine; omitted (None) keeps the real
+        # constructor default (explicit caller policy always wins).
+        args: dict[str, object] = {"api_key": "fake-key"}
+        if policy is not None:
+            args["policy"] = policy
         return ResponsesReviewer(
             f"http://127.0.0.1:{port}/v1",
             "test-model",
             timeout=8.0,
-            api_key="fake-key",
+            **args,
         )
 
     def _start_proxy(
@@ -3673,7 +3710,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         cancelled_once = False
@@ -3796,7 +3836,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         records: list[dict[str, object]] = []
@@ -3893,7 +3936,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         cancelled_once = False
@@ -4019,7 +4065,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         records: list[dict[str, object]] = []
@@ -4127,7 +4176,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         records: list[dict[str, object]] = []
@@ -4206,7 +4258,10 @@ class _ProxyLateHandoffRegressionTests(unittest.TestCase):
         review.start()
         self.servers.extend((main, review))
         engine = proxy.RepairEngine(
-            self.db, self._new_reviewer(review.port), pandoc=_real_spec()
+            self.db,
+            self._new_reviewer(review.port, policy=TWO_TARGET_FIXTURE_POLICY),
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
         )
         captured = self._capture_begin(engine)
         first_mem = MemoryError("own-first-memory")
