@@ -33,8 +33,8 @@ jobs:
       - name: Run bootstrap acceptance
         run: python3.12 -B -m unittest discover -s oap/tests -v
 
-      - name: Candidate governance review bound to order 046-a
-        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/046-a-post-llm-verification-option.md --order-sha256 e216cc76bb044150e8cfbcaee5e94d7b2a3a090de23ad0c7052f8f183b05ac5b --accepted-ref 1c5bdc50feab106b16b92c9cb12f17353b32222b --order-id 046-a
+      - name: Candidate governance review bound to order 046-b
+        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/046-b-legacy-multi-span-fixture-reconciliation.md --order-sha256 fdacf69d8dc982f7cd2cd0addfd5b363391bbaa50ef4b7deef7a62770197c01c --accepted-ref 1c5bdc50feab106b16b92c9cb12f17353b32222b --order-id 046-b
 
       - name: Assert protected scientific surfaces are unchanged
         run: git diff --exit-code 4507cc78e333c0e48226b64266121171b7b8cea8 -- PLAN.md CRITICAL.md oap/bootstrap-sources.lock.json docs/bootstrap

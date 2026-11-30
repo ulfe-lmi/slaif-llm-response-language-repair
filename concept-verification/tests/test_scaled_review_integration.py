@@ -943,7 +943,14 @@ class ScaledReviewFirstCheckpointTests(_ScaledHarnessCase):
         self.harness = harness
         status, _headers, body = harness.exchange()
         self.assertEqual(status, 200)
-        self.assertEqual(self._answer_text(body), _expected_repaired(_SHORT))
+        # Actual runtime default (owner steering 2026-11-30, order
+        # 046-a): one span per review call, so the single batch
+        # carries only the FIRST selected occurrence and only that
+        # span is repaired; no fixture policy is passed (this test
+        # proves the real default 1, order 046-b D0).
+        self.assertEqual(
+            self._answer_text(body), _SHORT.replace(_TARGET, _REPLACEMENT, 1)
+        )
         self.assertTrue(harness.main_event.wait(15.0))
         # Exactly one eligible occurrence batch on any epoch.
         self.assertTrue(harness.reviewer.wait_calls(1))

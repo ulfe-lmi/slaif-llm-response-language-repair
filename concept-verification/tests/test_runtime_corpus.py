@@ -49,6 +49,7 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 from config import RUNTIME_CORPUS_BUSY_TIMEOUT_SECONDS  # noqa: E402
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from runtime_corpus import (  # noqa: E402
     REASON_CORRUPT,
     REASON_INCOMPATIBLE,
@@ -60,6 +61,7 @@ from runtime_corpus import (  # noqa: E402
     RuntimeCorpusError,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _ABSENT,
     _json_completed,
     _MainUpstream,
@@ -546,6 +548,7 @@ class _EvidenceHarness:
         index: Path,
         usage_observer: list[dict[str, object]] | None = None,
         trace_dir: Path | None = None,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -556,13 +559,20 @@ class _EvidenceHarness:
         self.review_server = HTTPServer(("127.0.0.1", 0), _FakeUpstream)
         for server in (self.main_server, self.review_server):
             threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Legacy two-target evidence fixtures (order 046-b D0): the
+        # SAME explicit fixture policy instance goes to BOTH real
+        # constructors; the product DEFAULT_POLICY is untouched and
+        # an explicit caller policy always wins.
         reviewer = ResponsesReviewer(
             f"http://127.0.0.1:{self.review_server.server_port}/v1",
             "test-model",
             timeout=5.0,
             api_key="fake-review-key",
+            policy=policy,
         )
-        self.engine = proxy.RepairEngine(index, reviewer, pandoc=_real_spec())
+        self.engine = proxy.RepairEngine(
+            index, reviewer, pandoc=_real_spec(), policy=policy
+        )
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),
             f"http://127.0.0.1:{self.main_server.server_port}",

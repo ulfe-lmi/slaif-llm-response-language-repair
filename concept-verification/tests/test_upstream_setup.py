@@ -64,6 +64,7 @@ from config import (  # noqa: E402
     MAIN_SETUP_TIMEOUT_SECONDS,
 )
 from qwen_client import ResponsesReviewer  # noqa: E402
+from review_policy import ReviewPolicy  # noqa: E402
 from tests.test_capture_transport import (  # noqa: E402
     _BUILD_UNIGRAM,
     CLEAN,
@@ -74,6 +75,7 @@ from tests.test_header_transport import (  # noqa: E402
     USEFUL_018,
 )
 from tests.test_responses_contract import (  # noqa: E402
+    TWO_TARGET_FIXTURE_POLICY,
     _Harness,
     _json_completed,
     _MainUpstream,
@@ -3811,6 +3813,7 @@ class _SseSetupHarness:
         self,
         setup_timeout: float,
         usage_observer: Callable[[dict[str, object]], None] | None = None,
+        policy: ReviewPolicy = TWO_TARGET_FIXTURE_POLICY,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.servers: list[HTTPServer] = []
@@ -3832,14 +3835,19 @@ class _SseSetupHarness:
             self.servers.append(self.main_server)
             self.review_server = HTTPServer(("127.0.0.1", 0), _FakeUpstream)
             self.servers.append(self.review_server)
+            # Legacy useful two-target fixture (order 046-b D0): the
+            # SAME explicit fixture policy instance goes to BOTH real
+            # constructors; the product DEFAULT_POLICY is untouched
+            # and an explicit caller policy always wins.
             self.reviewer = ResponsesReviewer(
                 f"http://127.0.0.1:{self.review_server.server_port}/v1",
                 "test-model",
                 timeout=5.0,
                 api_key="sse-setup-review-key-synthetic",
+                policy=policy,
             )
             self.engine = proxy.RepairEngine(
-                self.db, self.reviewer, pandoc=_real_spec()
+                self.db, self.reviewer, pandoc=_real_spec(), policy=policy
             )
             self.proxy_server = proxy.ConceptProxy(
                 ("127.0.0.1", 0),
