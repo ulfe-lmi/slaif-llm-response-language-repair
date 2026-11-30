@@ -83,7 +83,7 @@ delivered unchanged. Set `CONCEPT_PORT` to select a listener port. See
 **[ARCHITECTURE.md](ARCHITECTURE.md)** for what the proxy does with a response.
 
 The optional review phase uses the shipped review policy by default; the full
-ten settings (review-call allowance, batch bounds, timeout, thinking effort
+review settings (review-call allowance, batch bounds, timeout, thinking effort
 and the post-LLM verification switch, default `true`) are documented in
 [INSTALL.md — Review policy configuration](INSTALL.md#review-policy-configuration).
 

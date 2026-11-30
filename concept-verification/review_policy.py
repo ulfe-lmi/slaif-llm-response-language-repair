@@ -30,6 +30,21 @@ control/newline/grapheme/markup, lexical-unit shape and size) stays
 mandatory, the detector keeps its corpus eligibility, and the flag is
 never sent to the reviewer wire.
 
+The active reviewer instruction (order 047-a) lives in a file, never
+in active code: by default the shipped adjacent
+``concept-verification/reviewer-prompt.txt``; a nonempty string
+``[review] prompt_file`` selects an operator file (absolute, or
+relative to the selected TOML file's directory).  The selected UTF-8
+text is read once, strictly bounded by ``max_prompt_codepoints``, into
+the immutable per-instance ``prompt_text`` snapshot before any
+listener, model or corpus work.  A missing/unreadable/non-regular
+file, invalid UTF-8, blank/whitespace-only or oversized content
+refuses startup with a fixed content-free reason; there is no baked-in
+instruction or fallback, and a later file change affects only a
+restart or new instance.  The required batch-v1 JSON framing and every
+strict response/structural check stay mandatory whatever the
+instruction says.
+
 Failures are :class:`ReviewPolicyError` with fixed content-free diagnostic
 labels: they name the offending section/key and the expected constraint,
 never the offending value or any credential.
@@ -39,8 +54,9 @@ from __future__ import annotations
 
 import math
 import os
+import stat
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +64,14 @@ from typing import Any
 REVIEW_CONFIG_ENV = "CONCEPT_CONFIG"
 SHIPPED_CONFIG_NAME = "repair-proxy.toml"
 SHIPPED_CONFIG_PATH = Path(__file__).resolve().parent / SHIPPED_CONFIG_NAME
+
+#: Shipped default reviewer instruction file (order 047-a).  The active
+#: reviewer instruction lives in this file (or an operator-selected
+#: external file selected by ``[review] prompt_file``), never in active
+#: code: a missing or invalid default file is a fixed startup error,
+#: never a baked-in fallback.
+SHIPPED_PROMPT_NAME = "reviewer-prompt.txt"
+SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 
 REVIEW_SECTION = "review"
 
@@ -64,10 +88,12 @@ INT_FIELDS: tuple[str, ...] = (
 TIMEOUT_FIELD = "timeout_seconds"
 EFFORT_FIELD = "reasoning_effort"
 POST_LLM_VERIFICATION_FIELD = "post_llm_verification"
+PROMPT_FILE_FIELD = "prompt_file"
 KNOWN_FIELDS: frozenset[str] = frozenset(INT_FIELDS) | {
     TIMEOUT_FIELD,
     EFFORT_FIELD,
     POST_LLM_VERIFICATION_FIELD,
+    PROMPT_FILE_FIELD,
 }
 
 #: Complete standard reasoning-effort names (backend interpretation is
@@ -108,6 +134,94 @@ DEFAULT_REASONING_EFFORT = "low"
 DEFAULT_POST_LLM_VERIFICATION = True
 
 
+#: Bounded strict instruction-file load (order 047-a); the fixed
+#: content-free labels are shared with the config refusals.  Defined
+#: before the dataclass so the snapshot default factory can reference
+#: them at class-creation time, and before DEFAULT_POLICY so a
+#: genuinely missing shipped file fails with a clean
+#: ReviewPolicyError during a fresh module import.
+def _fail(label: str, detail: str) -> ReviewPolicyError:
+    return ReviewPolicyError(label, detail)
+
+
+def _read_instruction(path: Path, max_codepoints: int) -> str:
+    """Strictly load one instruction file into text (order 047-a).
+
+    The read is bounded by the configured prompt code-point limit
+    (UTF-8 needs at most 4 bytes per code point, so at most
+    ``max_codepoints * 4 + 2`` bytes are ever read: 4 bytes per code
+    point, one permitted terminal LF, one overflow sentinel) and
+    fails with a
+    fixed content-free label - never echoing the file content or any
+    credential: missing/unreadable, non-regular (including symlinks),
+    invalid UTF-8, blank/whitespace-only or oversized content.  At
+    most one terminal newline is stripped (the documented file
+    convention: the trailing LF is file format, not instruction).
+    """
+    # 4 bytes per code point + one permitted terminal LF + one
+    # overflow sentinel: exactly-max 4-byte content with its terminal
+    # LF is valid, anything beyond it truncates to the cap and
+    # refuses.
+    limit = max_codepoints * 4 + 2
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise _fail(
+            "prompt file missing or unreadable",
+            "[review]prompt_file must be an existing readable file",
+        ) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise _fail(
+            "prompt file not a regular file",
+            "[review]prompt_file must name a regular file",
+        ) from None
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(limit)
+    except OSError:
+        raise _fail(
+            "prompt file missing or unreadable",
+            "[review]prompt_file must be an existing readable file",
+        ) from None
+    if len(data) == limit:
+        raise _fail(
+            "prompt file oversized",
+            "[review]prompt_file must fit the configured prompt bound",
+        ) from None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _fail(
+            "prompt file invalid utf-8",
+            "[review]prompt_file must be valid UTF-8 text",
+        ) from None
+    if text.endswith("\n"):
+        # Documented terminal-newline convention: exactly one is part
+        # of the file format, not of the instruction.
+        text = text[:-1]
+    if not text.strip():
+        raise _fail(
+            "prompt file blank",
+            "[review]prompt_file must contain nonblank text",
+        ) from None
+    if len(text) > max_codepoints:
+        raise _fail(
+            "prompt file oversized",
+            "[review]prompt_file must fit the configured prompt bound",
+        ) from None
+    return text
+
+
+def _default_prompt_text() -> str:
+    """The immutable default instruction snapshot (order 047-a): the
+    shipped adjacent file, strictly loaded.  A missing or invalid
+    shipped file is an error at policy construction - never a
+    baked-in fallback."""
+    return _read_instruction(
+        SHIPPED_PROMPT_PATH, DEFAULT_MAX_PROMPT_CODEPOINTS
+    )
+
+
 class ReviewPolicyError(ValueError):
     """Clear startup failure of the selected review policy file.
 
@@ -134,7 +248,11 @@ class ReviewPolicy:
     true; explicit false skips ONLY the post-review corpus linguistic
     approval at both acceptance stages, keeping every structural guard,
     the pinned Pandoc mapping and the exact original-span proof mandatory,
-    and is never sent upstream.
+    and is never sent upstream.  ``prompt_file`` (order 047-a) is the
+    operator's nonempty instruction-file path, or None for the shipped
+    adjacent default; ``prompt_text`` is the immutable per-instance
+    snapshot of the selected instruction, loaded once at startup with
+    fixed content-free refusals and no baked-in fallback.
     """
 
     characters_per_call: int
@@ -149,6 +267,13 @@ class ReviewPolicy:
     # Final defaulted field: positional construction of the nine original
     # fields stays compatible (order 046-a, requirement 1).
     post_llm_verification: bool = DEFAULT_POST_LLM_VERIFICATION
+    # Final appended fields (order 047-a): the operator-selected
+    # instruction file (None = the shipped adjacent default) and the
+    # immutable per-instance instruction snapshot loaded once at
+    # startup; positional construction of the ten original fields
+    # stays compatible.
+    prompt_file: str | None = None
+    prompt_text: str = field(default_factory=_default_prompt_text)
 
     def review_call_allowance(self, codepoints: int) -> int:
         """B = ceil(N / characters_per_call) for the ORIGINAL completed
@@ -191,10 +316,6 @@ _DEFAULTS: dict[str, Any] = {
     "reasoning_effort": DEFAULT_REASONING_EFFORT,
     "post_llm_verification": DEFAULT_POST_LLM_VERIFICATION,
 }
-
-
-def _fail(label: str, detail: str) -> ReviewPolicyError:
-    return ReviewPolicyError(label, detail)
 
 
 def _validate_int(section: str, key: str, value: Any) -> int:
@@ -252,6 +373,18 @@ def _validate_bool(section: str, key: str, value: Any) -> bool:
     return value
 
 
+def _validate_prompt_file(section: str, key: str, value: Any) -> str:
+    # Exact nonempty string (order 047-a, requirement 2): every other
+    # type - and an empty or whitespace-only string, which names
+    # nothing - is refused; an invalid explicit selection never falls
+    # back to the shipped default.
+    if type(value) is not str or not value.strip():
+        raise _fail(
+            "wrong type", f"[{section}]{key} must be a nonempty string"
+        )
+    return value
+
+
 def parse_review_policy_document(document: Any) -> ReviewPolicy:
     """Strictly parse one decoded TOML document into a ReviewPolicy.
 
@@ -287,6 +420,10 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
         values[POST_LLM_VERIFICATION_FIELD] = _validate_bool(
             REVIEW_SECTION, POST_LLM_VERIFICATION_FIELD, review[POST_LLM_VERIFICATION_FIELD]
         )
+    if PROMPT_FILE_FIELD in review:
+        values[PROMPT_FILE_FIELD] = _validate_prompt_file(
+            REVIEW_SECTION, PROMPT_FILE_FIELD, review[PROMPT_FILE_FIELD]
+        )
     return ReviewPolicy(**values)
 
 
@@ -299,6 +436,16 @@ def _resolve_config_path(explicit_path: str | os.PathLike | None) -> Path:
     return SHIPPED_CONFIG_PATH
 
 
+def _resolve_prompt_path(raw: str, config_path: Path) -> Path:
+    # Absolute paths are honored as-is; relative paths resolve against
+    # the SELECTED TOML file's directory, never the process cwd
+    # (order 047-a, requirement 2).
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        return candidate
+    return config_path.parent / candidate
+
+
 def load_review_policy(explicit_path: str | os.PathLike | None = None) -> ReviewPolicy:
     """Load and strictly validate the selected review policy file.
 
@@ -306,8 +453,16 @@ def load_review_policy(explicit_path: str | os.PathLike | None = None) -> Review
     ``CONCEPT_CONFIG``; then ONLY the shipped adjacent file.  Missing or
     unreadable files, malformed TOML, unknown sections/keys, wrong types
     (including bool-as-int), zero/negative/nonfinite numeric bounds and
-    unknown effort names fail with a fixed content-free label - before any
-    listener/model/corpus work when called at the normal entry point.
+    unknown effort names fail with a fixed content-free label.  The
+    selected instruction file (``prompt_file``: an absolute path, or a
+    path relative to the selected TOML file's directory; omitted keys
+    deterministically keep the shipped adjacent prompt file) is loaded
+    into the immutable per-instance snapshot bounded by the ACTUAL
+    configured ``max_prompt_codepoints`` for both the omitted and the
+    explicit selection, with fixed content-free refusals (missing/
+    unreadable/non-regular, invalid UTF-8, blank, oversized).  Every
+    refusal happens before any listener/model/corpus work when called
+    at the normal entry point.
     """
     path = _resolve_config_path(explicit_path)
     try:
@@ -319,7 +474,19 @@ def load_review_policy(explicit_path: str | os.PathLike | None = None) -> Review
         # A byte file that is not valid UTF-8 is malformed TOML, not a
         # raw decode crash: the same fixed content-free label applies.
         raise _fail("malformed toml", path.name) from None
-    return parse_review_policy_document(document)
+    policy = parse_review_policy_document(document)
+    if policy.prompt_file is None:
+        # Omitted key (including older external TOMLs that omit it):
+        # the shipped adjacent prompt file is the selected instruction.
+        prompt_path = SHIPPED_PROMPT_PATH
+    else:
+        prompt_path = _resolve_prompt_path(policy.prompt_file, path)
+    # The configured bound is enforced for BOTH the omitted and the
+    # explicit selection (order 047-a, requirement 2).
+    return replace(
+        policy,
+        prompt_text=_read_instruction(prompt_path, policy.max_prompt_codepoints),
+    )
 
 
 def validate_reviewer_timeout(value: Any) -> float:

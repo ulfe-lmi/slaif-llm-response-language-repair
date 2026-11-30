@@ -73,6 +73,7 @@ from review_policy import (  # noqa: E402
     DEFAULT_MAX_PROMPT_CODEPOINTS,
     DEFAULT_POLICY,
     ReviewPolicy,
+    load_review_policy,
 )
 
 from corpus import Corpus  # noqa: E402
@@ -300,6 +301,27 @@ class BuildPromptTests(unittest.TestCase):
         )
         body = build_request_body("m", cast(str, prompt))
         self.assertGreater(len(body), len(cast(str, prompt)))
+
+    def test_prompt_uses_policy_instruction_snapshot(self) -> None:
+        # Order 047-a: build_prompt carries the policy's loaded
+        # instruction snapshot; the framing stays instruction + newline
+        # + compact batch-v1 JSON whatever the wording says.
+        custom = "Custom review instruction SENTINEL-WORDING."
+        policy = replace(DEFAULT_POLICY, prompt_text=custom)
+        prompt = build_prompt(
+            (BatchTarget("t0", "a", "b", "c", False, False),), policy
+        )
+        self.assertIsNotNone(prompt)
+        prompt = cast(str, prompt)
+        self.assertTrue(prompt.startswith(custom + "\n{"))
+        payload = json.loads(prompt.rsplit("\n", 1)[1])
+        self.assertEqual(payload["version"], "batch-v1")
+        self.assertEqual(payload["targets"][0]["target"], "b")
+
+    def test_no_baked_in_instruction_literal_in_active_code(self) -> None:
+        # Order 047-a: no literal instruction or fallback remains in
+        # active code; the shipped file is the only default source.
+        self.assertFalse(hasattr(batch_review, "BATCH_INSTRUCTION"))
 
 
 class StrictParserTests(unittest.TestCase):
@@ -569,6 +591,36 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(set(result), {"t0", "t1"})
         self.assertEqual(result["t0"].replacement, "tako")
         self.assertEqual(result["t1"].replacement, "tako")
+
+    def test_external_prompt_file_reaches_actual_request_body(self) -> None:
+        # Order 047-a wire boundary: a policy loaded from an external
+        # prompt file reaches the ACTUAL request body through the real
+        # ResponsesReviewer transport (fake peer outside the boundary).
+        prompt_file = Path(self.temp.name) / "external-prompt.txt"
+        custom = "External reviewer instruction SENTINEL-WORDING."
+        prompt_file.write_text(custom + "\n", encoding="utf-8")
+        toml_file = Path(self.temp.name) / "external.toml"
+        toml_file.write_text(
+            f'[review]\nprompt_file = "{prompt_file}"\n', encoding="utf-8"
+        )
+        policy = load_review_policy(toml_file)
+        external = ResponsesReviewer(
+            f"http://127.0.0.1:{self.port}/v1", "test-model", timeout=2.0,
+            api_key="fake-key",
+            policy=policy,
+        )
+        _FakeUpstream.payload = json.dumps(
+            _envelope(_valid_inner([_prop("t1"), _prop("t0")])),
+            ensure_ascii=False,
+        ).encode()
+        result = external.review_batch(TEXT, self.targets).proposals
+        self.assertEqual(len(_FakeUpstream.recorded), 1)
+        record = _FakeUpstream.recorded[0]
+        value = json.loads(cast(bytes, record["body"]))
+        prompt = value["input"][0]["content"][0]["text"]
+        self.assertEqual(prompt, build_prompt(self.targets, policy))
+        self.assertTrue(prompt.startswith(custom + "\n{"))
+        self.assertEqual(set(result), {"t0", "t1"})
 
     def test_non_200_fails_whole_batch(self) -> None:
         _FakeUpstream.status = 500
