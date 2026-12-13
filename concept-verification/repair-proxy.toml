@@ -14,7 +14,8 @@
 # main-request reasoning settings, main capture/intake/admission/delivery
 # budgets, the fixed exact-span/proposal/CPU-acceptance safety constraints
 # (128 cp target/replacement, 8 replacement words) or the analysis
-# eligibility gate.
+# eligibility gate. The optional [gams] table selects the isolated
+# single-target GaMS Chat Completions reviewer (disabled by default).
 #
 # Every numeric field must be finite and strictly positive. Integer fields
 # must be exact integers (a boolean is rejected). timeout_seconds is a
@@ -200,3 +201,24 @@ unicode_grapheme_safety = true
 # barriers, corpus approval via post_llm_verification and truthful
 # metadata remain).
 exact_span_patch_integrity = true
+
+# Optional single-target GaMS reviewer (order 049-a, exact booleans and
+# strings): disabled by default - this shipped file selects the existing
+# Qwen Responses flow, and an older external TOML without this table
+# behaves exactly the same way.  When enabled, the proxy routes every
+# review batch to the GaMS Chat Completions endpoint INSTEAD of the Qwen
+# reviewer (no fallback, no redirect, no retry): the base_url must be an
+# explicit HTTP(S) URL ending in /v1 (no userinfo, query or fragment),
+# the model is the operator-chosen nonblank alias, and the review policy
+# must run single-target (targets_per_call = 1, the shipped default).
+# The credential is the optional GAMS_API_KEY environment value only:
+# absent means no Authorization header, and the Qwen/profile/client keys
+# are never read, inherited or forwarded on this route.  GaMS review
+# sends the compact JSON framing only - never the reviewer instruction
+# text.  Restart the proxy after editing (no hot reload); exact booleans
+# and strings only, unknown keys refuse startup with a fixed
+# content-free reason.
+[gams]
+enabled = false
+base_url = ""
+model = ""

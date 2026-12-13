@@ -45,6 +45,17 @@ restart or new instance.  The required batch-v1 JSON framing and every
 strict response/structural check stay mandatory whatever the
 instruction says.
 
+The optional ``[gams]`` table (order 049-a) selects the isolated
+single-target GaMS Chat Completions reviewer: ``enabled`` (exact bool,
+default false), ``base_url`` (default empty) and ``model`` (default
+empty).  Older files without the section stay disabled.  When enabled,
+the base must be an explicit HTTP(S) URL ending ``/v1`` with no
+userinfo, query or fragment, the model alias must be nonblank, and the
+review policy's ``targets_per_call`` must be exactly 1; the credential
+is the optional ``GAMS_API_KEY`` environment value only - never the
+Qwen/profile/client key - and no reviewer instruction text is used.
+Every refusal stays a fixed content-free label.
+
 Failures are :class:`ReviewPolicyError` with fixed content-free diagnostic
 labels: they name the offending section/key and the expected constraint,
 never the offending value or any credential.
@@ -74,12 +85,24 @@ SHIPPED_PROMPT_NAME = "reviewer-prompt.txt"
 SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 
 REVIEW_SECTION = "review"
+GAMS_SECTION = "gams"
 
 #: Sibling config sections owned by protection_policy (order 048-a):
 #: ``[repair] enabled`` and the 24 ``[protection]`` switches.  The
 #: review parser accepts (but never reads) them so the SAME selected
 #: file carries both policies; any other section still refuses startup.
-FOREIGN_SECTIONS: frozenset[str] = frozenset({"repair", "protection"})
+FOREIGN_SECTIONS: frozenset[str] = frozenset({"repair", "protection", GAMS_SECTION})
+
+GAMS_API_KEY_ENV = "GAMS_API_KEY"
+GAMS_ENABLED_FIELD = "enabled"
+GAMS_BASE_URL_FIELD = "base_url"
+GAMS_MODEL_FIELD = "model"
+GAMS_KNOWN_FIELDS: frozenset[str] = frozenset(
+    {GAMS_ENABLED_FIELD, GAMS_BASE_URL_FIELD, GAMS_MODEL_FIELD}
+)
+DEFAULT_GAMS_ENABLED = False
+DEFAULT_GAMS_BASE_URL = ""
+DEFAULT_GAMS_MODEL = ""
 
 #: Closed vocabulary of the exact ``[review]`` fields (order 040-a, R4).
 INT_FIELDS: tuple[str, ...] = (
@@ -391,7 +414,9 @@ def _validate_prompt_file(section: str, key: str, value: Any) -> str:
     return value
 
 
-def parse_review_policy_document(document: Any) -> ReviewPolicy:
+def parse_review_policy_document(
+    document: Any, *, include_instruction: bool = True
+) -> ReviewPolicy:
     """Strictly parse one decoded TOML document into a ReviewPolicy.
 
     Unknown top-level sections (other than the sibling ``[repair]`` and
@@ -400,6 +425,13 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
     defaults.  Raises
     :class:`ReviewPolicyError` with a fixed content-free label on any
     deviation; never echoes the offending value.
+
+    With ``include_instruction=False`` (the optional GaMS route,
+    order 049-a R1) the reviewer instruction is never read or sent, so
+    the returned policy carries the empty instruction snapshot: a
+    missing prompt file or a small prompt bound cannot refuse GaMS
+    startup.  The ``[review]`` table is still strictly parsed from the
+    same snapshot.
     """
     if not isinstance(document, dict):
         raise _fail("malformed document", "top level must be a table")
@@ -409,7 +441,7 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
             # section name is never echoed; only the allowed names are.
             raise _fail(
                 "unknown section",
-                "only the review, repair and protection tables are allowed",
+                "only the review, gams, repair and protection tables are allowed",
             )
     review = document.get(REVIEW_SECTION)
     if review is None:
@@ -442,7 +474,11 @@ def parse_review_policy_document(document: Any) -> ReviewPolicy:
         values[PROMPT_FILE_FIELD] = _validate_prompt_file(
             REVIEW_SECTION, PROMPT_FILE_FIELD, review[PROMPT_FILE_FIELD]
         )
-    return ReviewPolicy(**values)
+    if include_instruction:
+        return ReviewPolicy(**values)
+    # GaMS route (order 049-a R1): the instruction text is never read
+    # or sent, so the default instruction snapshot is bypassed.
+    return ReviewPolicy(prompt_text="", **values)
 
 
 def _resolve_config_path(explicit_path: str | os.PathLike | None) -> Path:
@@ -559,3 +595,168 @@ def validate_reviewer_timeout(value: Any) -> float:
             "invalid bound", "CONCEPT_REVIEWER_TIMEOUT must be finite positive"
         )
     return number
+
+
+# ---------------------------------------------------------------------------
+# Optional single-target GaMS reviewer selection (order 049-a)
+# ---------------------------------------------------------------------------
+
+
+def _validate_gams_url(section: str, key: str, value: Any) -> str:
+    """Strict operator GaMS base URL (order 049-a, requirement 1).
+
+    Enabled mode requires an explicit HTTP(S) base ending ``/v1`` with
+    no userinfo, query or fragment: a non-string or blank value, an
+    opaque/missing/other scheme, a missing host, embedded userinfo, a
+    query or fragment, or a path that does not end exactly in ``/v1``
+    is a fixed content-free refusal - never echoed and never relaxed
+    by redirect, fallback or normalization.
+    """
+    from urllib.parse import urlparse
+
+    if type(value) is not str:
+        raise _fail(
+            "wrong type", f"[{section}]{key} must be a string"
+        )
+    if not value.strip():
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must be an explicit HTTP(S) URL",
+        )
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https"):
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must be an explicit HTTP(S) URL",
+        )
+    if not parsed.hostname:
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must name an explicit host",
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must not carry userinfo",
+        )
+    if parsed.query or parsed.fragment:
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must not carry a query or fragment",
+        )
+    if not parsed.path.endswith("/v1"):
+        raise _fail(
+            "invalid base url",
+            f"[{section}]{key} must end in /v1",
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class GamsPolicy:
+    """Optional single-target GaMS reviewer selection (order 049-a).
+
+    ``enabled`` is an exact bool defaulting to false (older files
+    without the ``[gams]`` section stay disabled and keep the existing
+    Qwen flow); ``base_url`` and ``model`` default to the empty string.
+    When enabled, :func:`validate_gams_selection` enforces the explicit
+    HTTP(S) ``/v1`` base, the nonblank model alias and the
+    single-target review policy (``targets_per_call`` exactly 1).
+    The credential is the optional ``GAMS_API_KEY`` environment value
+    only (absent means no Authorization header); no Qwen/profile/client
+    key inheritance, redirect or fallback exists, and no reviewer
+    instruction text is ever needed or sent.
+    """
+
+    enabled: bool = DEFAULT_GAMS_ENABLED
+    base_url: str = DEFAULT_GAMS_BASE_URL
+    model: str = DEFAULT_GAMS_MODEL
+
+
+def parse_gams_policy_document(document: Any) -> GamsPolicy:
+    """Strictly parse the optional ``[gams]`` table (order 049-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    three documented keys only: ``enabled`` is an exact bool, and
+    ``base_url`` / ``model`` are exact strings (blank allowed while
+    disabled; enabled content rules are enforced by
+    :func:`validate_gams_selection`).  Unknown keys, a non-table
+    section and wrong types refuse startup with fixed content-free
+    labels, never echoing a value or credential.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    gams = document.get(GAMS_SECTION)
+    if gams is None:
+        return GamsPolicy()
+    if not isinstance(gams, dict):
+        raise _fail("wrong type", f"[{GAMS_SECTION}] must be a table")
+    for key in gams:
+        if key not in GAMS_KNOWN_FIELDS:
+            # Fixed content-free detail: the unknown key name is never
+            # echoed; only the fixed [gams] table name is.
+            raise _fail(
+                "unknown key",
+                f"[{GAMS_SECTION}] accepts only the documented gams keys",
+            )
+    enabled = DEFAULT_GAMS_ENABLED
+    base_url = DEFAULT_GAMS_BASE_URL
+    model = DEFAULT_GAMS_MODEL
+    if GAMS_ENABLED_FIELD in gams:
+        enabled = _validate_bool(GAMS_SECTION, GAMS_ENABLED_FIELD, gams[GAMS_ENABLED_FIELD])
+    if GAMS_BASE_URL_FIELD in gams:
+        if type(gams[GAMS_BASE_URL_FIELD]) is not str:
+            raise _fail(
+                "wrong type", f"[{GAMS_SECTION}]{GAMS_BASE_URL_FIELD} must be a string"
+            )
+        base_url = gams[GAMS_BASE_URL_FIELD]
+    if GAMS_MODEL_FIELD in gams:
+        if type(gams[GAMS_MODEL_FIELD]) is not str:
+            raise _fail(
+                "wrong type", f"[{GAMS_SECTION}]{GAMS_MODEL_FIELD} must be a string"
+            )
+        model = gams[GAMS_MODEL_FIELD]
+    return GamsPolicy(enabled=enabled, base_url=base_url, model=model)
+
+
+def load_gams_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> GamsPolicy:
+    """Load the optional GaMS selection from the SAME selected file
+    snapshot as the review and protection parsers (order 049-a, R1):
+    ``document`` carries the one decoded table; discovery is identical
+    to the review policy (explicit path, ``CONCEPT_CONFIG``, shipped
+    adjacent file).  Missing file/section is the disabled default;
+    malformed content refuses with a fixed content-free label before
+    any listener/model/corpus work.
+    """
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_gams_policy_document(document)
+
+
+def validate_gams_selection(gams: GamsPolicy, policy: ReviewPolicy) -> None:
+    """Enforce the enabled-GaMS content rules (order 049-a, R1).
+
+    Called before any bind at the normal entry point.  While disabled
+    the base/model values are inert.  Enabled requires: the explicit
+    valid HTTP(S) base ending ``/v1`` (no userinfo/query/fragment), a
+    valid nonblank model alias, and a single-target review policy
+    (``targets_per_call`` exactly 1 - the GaMS route is one target per
+    call and never widens the batch).  Fixed content-free refusal; no
+    redirect, fallback, key inheritance or retry exists.
+    """
+    if not gams.enabled:
+        return
+    _validate_gams_url(GAMS_SECTION, GAMS_BASE_URL_FIELD, gams.base_url)
+    if not gams.model.strip():
+        raise _fail(
+            "wrong type", f"[{GAMS_SECTION}]{GAMS_MODEL_FIELD} must be a nonblank model alias"
+        )
+    if policy.targets_per_call != 1:
+        raise _fail(
+            "invalid bound",
+            f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} requires [review]targets_per_call = 1",
+        )

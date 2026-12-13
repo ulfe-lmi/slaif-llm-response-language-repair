@@ -147,6 +147,7 @@ def prepare_targets(
     policy: ReviewPolicy = DEFAULT_POLICY,
     id_offset: int = 0,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+    gams_edge_trim: bool = False,
 ) -> tuple[BatchTarget, ...] | None:
     """Prepare at most ``policy.targets_per_call`` bounded targets.
 
@@ -161,6 +162,16 @@ def prepare_targets(
     per-target fixed 128 code-point safety bound and the grapheme/protected
     gates are operator-fixed (order 040-a, R4); the per-side context window
     is the configured ``policy.context_codepoints``.
+
+    ``gams_edge_trim`` (order 049-a, R3; the GaMS route only) caps the
+    per-side window at ``min(240, policy.context_codepoints)`` and trims
+    the FAR window edges against the ACTUAL original when the exact
+    coordinate slice would split a grapheme-joining sequence: a leading
+    joiner whose partner sits outside the window is dropped, and a
+    cluster whose base is inside the window but whose tail sits outside
+    is trimmed inward.  A complete cluster fully inside the window is
+    preserved.  The default ``False`` keeps the batch-v1 slices byte-
+    identical.
     """
     if len(occurrences) > policy.targets_per_call:
         return None
@@ -204,14 +215,42 @@ def prepare_targets(
         if any(not (end <= item_start or item_end <= start) for item_start, item_end in protected):
             return None
         window = policy.context_codepoints
+        if gams_edge_trim:
+            # GaMS route only (order 049-a, R3): the context sides are
+            # capped at 240 code points in addition to the configured
+            # window; the truncation flags below follow the effective
+            # window.
+            window = min(REVIEW_BATCH_CONTEXT_CODEPOINTS, window)
+        before_edge = max(0, start - window)
+        after_edge = min(length, end + window)
+        if gams_edge_trim:
+            # GaMS-only original-window edge trim (order 049-a, R3):
+            # inspect the ACTUAL original at the exact cut.  A leading
+            # joiner whose partner is outside the before window is
+            # dropped; a cluster whose base is inside the after window
+            # but whose tail (a following joiner) is outside is trimmed
+            # inward.  A complete cluster fully inside either window is
+            # preserved; the target-adjacent edges are untouched.
+            while (
+                before_edge > 0
+                and before_edge < start
+                and grapheme_boundary_sensitive(text[before_edge])
+            ):
+                before_edge += 1
+            while (
+                after_edge > end
+                and after_edge < length
+                and grapheme_boundary_sensitive(text[after_edge])
+            ):
+                after_edge -= 1
         truncated_before = start > window
         truncated_after = end + window < length
         targets.append(
             BatchTarget(
                 id=f"t{id_offset + index}",
-                before_target=text[max(0, start - window) : start],
+                before_target=text[before_edge:start],
                 target=target_text,
-                after_target=text[end : min(length, end + window)],
+                after_target=text[end:after_edge],
                 truncated_before=truncated_before,
                 truncated_after=truncated_after,
             )

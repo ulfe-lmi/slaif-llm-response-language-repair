@@ -9,12 +9,12 @@ doctrine are not transitive coding defaults.
 |---|---:|
 | AGENTS.md | 651 |
 | oap/coding-instructions/AGENTS.md | 8845 |
-| ARCHITECTURE-for-agents.md | 19990 |
+| ARCHITECTURE-for-agents.md | 19997 |
 | OAP-COMMUNICATION-coding-agent.md | 7270 |
 | SECURITY.md | 2266 |
 | TESTING.md | 2310 |
 
-Total coding governance: **41,332 bytes** (hard bound 50,000). Token counts
+Total coding governance: **41,339 bytes** (hard bound 50,000). Token counts
 remain UNMEASURED for every read-set file: no tokenizer is selected, so no
 exact-token figures are claimed; token targets (400/2,200/3,800/1,800 and
 total 10,000) stay as unmeasured planning values. Router/law/architecture/
