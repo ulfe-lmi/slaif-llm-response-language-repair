@@ -12,16 +12,16 @@ Operator build guide (pinned, standalone)
 
 1. One-time tool environment (scratch, outside the repository):
 
-       uv venv /home/janezp/.cache/venvs/coleslaw-build
-       uv pip install --python /home/janezp/.cache/venvs/coleslaw-build/bin/python \
+       uv venv $HOME/.cache/venvs/coleslaw-build
+       uv pip install --python $HOME/.cache/venvs/coleslaw-build/bin/python \
            "pyarrow==26.0.1"
 
 2. Full build (explicit corpus root, atomic output):
 
-       /home/janezp/.cache/venvs/coleslaw-build/bin/python \
+       $HOME/.cache/venvs/coleslaw-build/bin/python \
            <repo>/concept-verification/build_coleslaw.py \
-           --root /home/janezp/datasets/coleslaw-classla-1.0 \
-           --out /home/janezp/.cache/coleslaw/coleslaw-index.sqlite
+           --root $HOME/datasets/coleslaw-classla-1.0 \
+           --out $HOME/.cache/coleslaw/coleslaw-index.sqlite
 
 3. Optional bounded qualification sample (first N admitted documents,
    deterministic order; the sentence tables of every shard without a
