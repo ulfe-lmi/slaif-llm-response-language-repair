@@ -63,6 +63,12 @@ from pandoc_protection import (
     protect_with_pandoc,
     resolve_pandoc_spec,
 )
+from protection_policy import (
+    DEFAULT_PROTECTION_POLICY,
+    ProtectionPolicy,
+    ProtectionPolicyError,
+    load_protection_policy,
+)
 from qwen_client import Proposal, ResponsesReviewer, responses_path
 from repair import apply_edits
 from responses_contract import (
@@ -72,12 +78,12 @@ from responses_contract import (
     validate_completed_envelope,
     validate_request,
 )
-from review_policy import DEFAULT_POLICY, ReviewPolicy
 from review_policy import (
+    DEFAULT_POLICY,
     GAMS_API_KEY_ENV,
-    ColeslawPolicy,
+    ReviewPolicy,
     ReviewPolicyError,
-    load_coleslaw_policy,
+    load_config_document,
     load_gams_policy,
     load_review_policy,
     parse_coleslaw_policy_document,
@@ -86,13 +92,6 @@ from review_policy import (
     validate_gams_selection,
     validate_reviewer_timeout,
 )
-from protection_policy import (
-    DEFAULT_PROTECTION_POLICY,
-    ProtectionPolicy,
-    ProtectionPolicyError,
-)
-from review_policy import load_config_document
-from protection_policy import load_protection_policy
 from runtime_acceptance import accept
 from runtime_corpus import RuntimeCorpus, RuntimeCorpusError
 from runtime_detection import ColeslawLookupError, detect

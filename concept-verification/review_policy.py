@@ -900,7 +900,8 @@ def validate_coleslaw_selection(
     if not gams.enabled:
         raise _fail(
             "missing gams",
-            f"[{COLESLAW_SECTION}]{COLESLAW_ENABLED_FIELD} requires [{GAMS_SECTION}]{GAMS_ENABLED_FIELD} = true",
+            f"[{COLESLAW_SECTION}]{COLESLAW_ENABLED_FIELD} requires "
+            f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} = true",
         )
     if not coleslaw.index_path.strip():
         raise _fail(

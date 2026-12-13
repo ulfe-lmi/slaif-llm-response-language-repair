@@ -31,7 +31,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,9 +42,9 @@ import proxy  # noqa: E402
 import review_policy  # noqa: E402
 from gams_reviewer import GamsReviewer  # noqa: E402
 from tests.test_gams_integration import (  # noqa: E402
-    _MainState,
     _gams_envelope,
     _main_handler,
+    _MainState,
     _sse_completed_event,
 )
 from tests.test_responses_contract import _json_completed  # noqa: E402

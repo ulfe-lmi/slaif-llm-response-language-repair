@@ -22,16 +22,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from corpus import Evidence  # noqa: E402
 from protected import Interval  # noqa: E402
-from runtime_detection import (  # noqa: E402
-    ColeslawLookupError,
-    detect,
-)
 from runtime_detection import (  # noqa: E402
     COLESLAW_LOOKUP_FAILED,
     COLESLAW_PHRASE_SCORE,
+    ColeslawLookupError,
+    detect,
 )
+
+from corpus import Evidence  # noqa: E402
 
 
 def _evidence(state: str, count: int, key: str = "") -> Evidence:
@@ -339,7 +338,6 @@ class PrecedenceTests(unittest.TestCase):
         # then applies unchanged.  Construct a 2-alarm run next to the
         # attested pair is not required here: the precedence rule
         # itself is proven by the evidence marker.
-        from detector import Candidate
 
         index = RecordingIndex(phrases={("novo", "zakon"): ("pravi nov",)})
         candidates = detect(

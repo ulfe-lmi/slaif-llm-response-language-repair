@@ -124,6 +124,7 @@ from __future__ import annotations
 import sqlite3
 import unicodedata
 
+from coleslaw_index import ColeslawIndex, ColeslawIndexError
 from detector import (
     Candidate,
     Token,
@@ -132,9 +133,8 @@ from detector import (
     tokenize,
 )
 from pandoc_protection import grapheme_boundary_sensitive
-from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval
-from coleslaw_index import ColeslawIndex, ColeslawIndexError
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from runtime_acceptance import is_lexical_unit
 
 from corpus import Corpus
