@@ -112,6 +112,7 @@ grouped by runtime concern:
   - [review_transport.py](review_transport.py) and [review_worker.py](review_worker.py) — isolated non-streaming reviewer exchange.
   - [batch_review.py](batch_review.py) — occurrence-addressed proposal batches and caps.
   - [qwen_client.py](qwen_client.py) — reviewer HTTP client, typed completed envelope.
+  - [gams_reviewer.py](gams_reviewer.py) — optional single-target GaMS Chat Completions reviewer selected by the `[gams]` table (disabled by default): exact one-target compact JSON framing, the strict completed envelope with the `{"replacement": null|str}` content, credential isolation (only the optional `GAMS_API_KEY`, never the Qwen/profile/client keys) and bounded context trimming; every failure keeps the original sentence (no fallback, redirect or retry; see INSTALL.md "Optional GaMS reviewer").
 - **Protection and repair**
   - [pandoc_protection.py](pandoc_protection.py), [protected.py](protected.py) and [protection_residuals.py](protection_residuals.py) — Pandoc mapping, span protection, residual checks.
   - [repair.py](repair.py) — exact span splicing, right-to-left application.

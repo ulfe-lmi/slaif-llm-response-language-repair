@@ -473,6 +473,67 @@ guarantees exactly as follows (independent of the `[review]`
 The shipped `repair-proxy.toml` comments stay the complete reference for
 each key.
 
+### Optional GaMS reviewer
+
+The same selected TOML file may also carry an optional `[gams]` table
+(shipped default: disabled) that selects the isolated single-target GaMS
+Chat Completions reviewer INSTEAD of the built-in Qwen Responses
+reviewer. It is a complete route replacement: when `enabled = true`
+every review batch goes to the GaMS endpoint and no fallback, redirect
+or retry to the Qwen reviewer exists. The shipped file keeps the Qwen
+flow, and an older external file without the table behaves exactly as
+before (disabled).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | exact boolean, default `false` | Selects the GaMS route for every review batch. |
+| `base_url` | string, default empty | When enabled: explicit HTTP(S) URL ending in `/v1`, with no userinfo, query or fragment (for example `https://gams.example/v1`). |
+| `model` | string, default empty | When enabled: the operator-chosen nonblank model alias sent in the request body. |
+
+When enabled, `[review] targets_per_call` must be exactly `1` (the
+shipped default): the GaMS route is one target per call and never
+widens the batch. Startup refuses an enabled selection with an invalid
+or blank base, a blank model or a non-single-target review policy with a
+fixed content-free reason before any listener, model or corpus work.
+
+The credential for this route is the optional `GAMS_API_KEY`
+environment value ONLY: set it to send `Authorization: Bearer <key>`,
+or leave it absent to send no Authorization header. The Qwen, profile
+and client keys are never read, inherited or forwarded on this route.
+
+What the route sends and accepts: the compact JSON framing of exactly
+one target (no reviewer instruction text), bounded by the configured
+`[review]` limits (per-side context window, `max_prompt_codepoints`,
+`max_output_tokens`, request/response byte caps); the endpoint is
+`POST <base_url>/chat/completions` with `temperature 0`,
+`stream false` and `max_tokens min(128, max_output_tokens)`. A valid,
+distinct, bounded replacement string is the only accepted outcome;
+`null`, an identity string and every protocol or content failure keep
+the original sentence (the fail-safe is always "no edit"), later batches
+stop after a non-completed exchange, and usage is reported from the
+response's token fields when present.
+
+Each target is framed as one compact JSON object with the keys `pred`
+(the sentence fragment before the target), `izraz` (the target
+itself), `za` (the fragment after it) and `moznosti` (alternative
+spelling candidates, default empty list). Each context side is bounded
+by the configured per-side window, capped at 240 code points, cut on a
+sentence boundary where possible (terminal punctuation followed by a
+capitalized or quoted next word; abbreviation and decimal runs are
+never split) and, on this route only, trimmed so the exact cut never
+splits a grapheme-joining sequence. The only accepted response content
+is exactly one JSON object `{"replacement": null|str}`: `null` or an
+identity string keeps the original, a distinct valid string is the
+proposal.
+
+This selection is not validated against a live GaMS model: the behavior
+above is established with local loopback fakes and unit/integration
+tests only, and no live quality claim is made.
+
+Operator rollback: set `enabled = false` (or remove the whole `[gams]`
+table) and stop and restart the proxy (no hot reload); the Qwen flow
+returns exactly as it was.
+
 ## Original answer and applied-edit details
 
 Every supported completed plain-text answer automatically carries one root

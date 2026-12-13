@@ -74,8 +74,12 @@ from responses_contract import (
 )
 from review_policy import DEFAULT_POLICY, ReviewPolicy
 from review_policy import (
+    GAMS_API_KEY_ENV,
     ReviewPolicyError,
+    load_gams_policy,
     load_review_policy,
+    parse_review_policy_document,
+    validate_gams_selection,
     validate_reviewer_timeout,
 )
 from protection_policy import (
@@ -1071,6 +1075,14 @@ class RepairEngine:
     # final apply), never touching main-request settings, transport,
     # failure or cancellation behavior.
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY
+    # GaMS-only context edge trim (order 049-a, R3): set at the normal
+    # entry point exactly when the GaMS reviewer is selected; the
+    # engine passes it to prepare_targets so the far 240-boundary
+    # window edges never split a grapheme-joining sequence in the
+    # ACTUAL original.  Default False keeps every non-GaMS
+    # construction (direct core use, tests, the Qwen route) byte-
+    # identical.
+    gams_edge_trim: bool = False
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1659,6 +1671,7 @@ class RepairEngine:
                             policy,
                             id_offset=offset,
                             protection=self.protection,
+                            gams_edge_trim=self.gams_edge_trim,
                         )
                         if targets is None:
                             # Invalid/stale/protected/oversized preparation
@@ -3764,11 +3777,36 @@ def main() -> int:
         # repair policy can never mix two independently reopened views
         # of the config file.
         config_document = load_config_document()
-        policy = load_review_policy(document=config_document)
+        gams = load_gams_policy(document=config_document)
+        if gams.enabled:
+            # GaMS route (order 049-a, R1): this reviewer sends the
+            # compact JSON framing only - never the reviewer
+            # instruction text - so the instruction file is NOT read
+            # for this route: a missing prompt file or a small prompt
+            # bound must not refuse GaMS startup.  The [review] table
+            # itself is still strictly parsed from the SAME snapshot.
+            policy = parse_review_policy_document(
+                config_document, include_instruction=False
+            )
+        else:
+            policy = load_review_policy(document=config_document)
         protection = load_protection_policy(document=config_document)
     except ReviewPolicyError as exc:
         raise SystemExit(str(exc)) from None
     except ProtectionPolicyError as exc:
+        raise SystemExit(str(exc)) from None
+    # Optional single-target GaMS reviewer selection (order 049-a):
+    # parsed from the SAME decoded startup snapshot as the review and
+    # protection policies; disabled by default (older files without the
+    # [gams] table keep the existing Qwen flow).  Enabled requires the
+    # explicit valid HTTP(S) base ending /v1 (no userinfo, query or
+    # fragment), a nonblank model alias and the single-target review
+    # policy (targets_per_call = 1) - validated EQUALLY before any
+    # bind, with the same fixed content-free refusal style.
+    try:
+        if gams.enabled:
+            validate_gams_selection(gams, policy)
+    except ReviewPolicyError as exc:
         raise SystemExit(str(exc)) from None
     # Mandatory qualified-Pandoc startup check (order 013-a, requirements 2
     # and 12): executable presence, exact version and reader capability,
@@ -3826,13 +3864,29 @@ def main() -> int:
     # interface checkpoint): the file values flow to the real
     # runtime, not just parsed/echoed.
     policy = replace(policy, timeout_seconds=reviewer_timeout)
-    reviewer = ResponsesReviewer(
-        os.environ.get("CONCEPT_REVIEWER_URL", "http://127.0.0.1:8001/v1"),
-        os.environ.get("CONCEPT_REVIEWER_MODEL", "Qwen3.8-27B"),
-        timeout=reviewer_timeout,
-        profile=os.environ.get("CONCEPT_REVIEWER_PROFILE"),
-        policy=policy,
-    )
+    if gams.enabled:
+        # Order 049-a primary wire: the SAME effective policy instance
+        # reaches the GaMS reviewer.  Isolated credentials: ONLY the
+        # optional GAMS_API_KEY environment value is read for this
+        # route (absent means no Authorization header); the Qwen,
+        # profile and client keys are never read, inherited or
+        # forwarded, and no redirect, fallback or retry exists.
+        from gams_reviewer import GamsReviewer
+
+        reviewer = GamsReviewer(
+            gams.base_url,
+            gams.model,
+            api_key=os.environ.get(GAMS_API_KEY_ENV),
+            policy=policy,
+        )
+    else:
+        reviewer = ResponsesReviewer(
+            os.environ.get("CONCEPT_REVIEWER_URL", "http://127.0.0.1:8001/v1"),
+            os.environ.get("CONCEPT_REVIEWER_MODEL", "Qwen3.8-27B"),
+            timeout=reviewer_timeout,
+            profile=os.environ.get("CONCEPT_REVIEWER_PROFILE"),
+            policy=policy,
+        )
     trace_value = os.environ.get("CONCEPT_TRACE_DIR")
     # Operator-observable separated review usage (order 015-a,
     # requirement 7): wired at the normal runnable entry point, enabled
@@ -3896,6 +3950,7 @@ def main() -> int:
             pandoc=pandoc_spec,
             policy=policy,
             protection=protection,
+            gams_edge_trim=gams.enabled,
         ),
         header_timeout=float(
             os.environ.get(

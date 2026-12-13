@@ -2,14 +2,14 @@
 
 | | |
 | --- | --- |
-| Revision | 2.9, 2026-11-30 — current runnable architecture |
-| Prior revision | 2.8, SHA-256 `2417f1880fb8c59323a16f6fbdd95e55674e750b77fa556771be8619e264e488` |
-| Authorized base | `df95c31e9fe9a08a9db3b2fd6092d259b8d0b3e9` |
+| Revision | 2.10, 2026-12-13 — current runnable architecture |
+| Prior revision | 2.9, SHA-256 `1e45653db84d48344440fa569e1c5d8c1b44ceb8da27514a0f6916ee0fc68972` |
+| Authorized base | `a9ec6fda44ef056f6a49b07e90acea3a1a4042f1` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.9 makes the owner-selected protection and validation policies configurable through `[protection]`, with an overall `[repair] enabled` switch. Every new switch defaults to `true`, including omitted values in older configurations, preserving the accepted all-enabled behavior. Explicit `false` applies the documented opt-out at the relevant runtime stages; the corresponding protection or proof guarantee is then intentionally absent. The options are strictly validated and snapshotted at startup from the same selected TOML file. Reviewer instructions/defaults, main transport, completion/failure/cancellation, resource limits, defined-location logprobs removal and honest repair metadata are unchanged. The exact switch contract is in §7.1; the revision record is §18.11.
+Revision 2.10 adds the optional single-target GaMS Chat Completions reviewer: the same immutable startup TOML snapshot may carry a `[gams]` table (shipped default disabled) that, when enabled, routes every review batch to the operator-named HTTP(S) `/v1` Chat Completions endpoint INSTEAD of the built-in Qwen Responses reviewer — a complete route replacement with no fallback, redirect or retry. The selection is validated before bind from the same snapshot, and the credential is the optional `GAMS_API_KEY` environment value only (absent means no Authorization header). The compact one-target JSON framing carries no reviewer instruction text, the 240-code-point context cap and every exact original-span acceptance, budget and failure semantic are preserved; the built-in Qwen flow is unchanged. The contract is in §10; the revision record is §18.12.
 
 The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
@@ -710,6 +710,8 @@ the 8 replacement-word bound, the 8,192 code-point proposal JSON bound and
 the independent CPU acceptance are structural safety constraints outside
 this operator change.
 
+Optional GaMS route (order 049-a). The same immutable startup snapshot may carry the optional `[gams]` table — `enabled` (exact boolean, shipped `false`), `base_url` and `model` — and an older file without the table keeps the built-in Qwen Responses flow exactly. When enabled, startup additionally requires the explicit HTTP(S) base ending `/v1` (no userinfo, query or fragment), a nonblank model alias and `targets_per_call = 1`, validated EQUALLY before any bind with the same fixed content-free refusals; the instruction file is NOT read on this route (the framing never carries instruction text), and the credential is the optional `GAMS_API_KEY` environment value only — absent means no `Authorization` header, and the Qwen/profile/client keys are never read, inherited or forwarded. Every batch is one fresh isolated `POST <base_url>/chat/completions` exchange over the existing bounded exchange path (same anchored per-exchange deadline, no retry): the body carries `model`, one user message whose content is exactly the compact UTF-8 JSON of the single target (inner keys `pred`, `izraz`, `za`, `moznosti`, the last defaulting to an empty array), `temperature 0`, `stream false` and `max_tokens min(128, max_output_tokens)`. The context sides are the configured `context_codepoints` window capped at 240 code points on this route, cut on a conservative sentence boundary (terminal punctuation followed by a capitalized or quoted next word; abbreviation and decimal runs never split) and trimmed so the exact cut never splits a grapheme-joining sequence in the ACTUAL original (incomplete clusters trim inward, complete clusters are preserved). The strict completed envelope (one choice, `finish_reason stop`, assistant, no refusal or tools) must contain exactly `{"replacement": null|str}`: `null` or an identity string keeps the original; a distinct valid string is a proposal bound to the target id only and still passes every structural, exact-span, protection and lexical acceptance of §11/§12. Usage is read from the chat token fields when present, else unknown, independent of the main usage. Every failure preserves the completed original and stops later batches, exactly as the built-in route.
+
 ## 11. Strict acceptance
 
 The runnable proxy applies **strict** acceptance in its default mode
@@ -953,7 +955,10 @@ Overall request deadlines are not implemented; each phase clock is independent
 and increasing one does not increase the others or enable retries. The
 summed per-batch review waiting budget is at most B × timeout (480 s at the
 default bounds) — a summed per-call budget, not total observed latency; main
-generation, CPU work, delivery and governed cleanup are separate.
+generation, CPU work, delivery and governed cleanup are separate. On the
+optional GaMS route (order 049-a) the same per-exchange deadline and summed
+budget apply, and a non-completed GaMS exchange stops later batches within
+it; the completed original then stands.
 
 Cancellation targets **only request-owned work** and never creates an orphan
 repair:
@@ -1180,3 +1185,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Current config/protection/source-proof/Unicode/patch flags plus the global repair bypass: §3 all-enabled-default qualifier, §7.1 switch contract and short §6/§10/§12 references. |
 | Preserved | All-true default behavior; historical revision records 18.1–18.10, PLAN/CRITICAL, the default pinned parser, wire/transport semantics and resource budgets. |
 | Projections and evidence | A-PROTECT-01/A-CONFIG-01/map/manifest and exact byte measurements synchronized; focused checks are actual and source-bound, final CI recorded independently. No future pass claim. |
+
+### 18.12 Current revision (2.10, 2026-12-13)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `a9ec6fda44ef056f6a49b07e90acea3a1a4042f1` |
+| Prior architecture | 2.9, SHA-256 `1e45653db84d48344440fa569e1c5d8c1b44ceb8da27514a0f6916ee0fc68972` |
+| Authority and class | Owner: optional single-target GaMS Chat Completions reviewer (agreed grammar/legal interface, opt-in during training); D0, order 049-a. |
+| Bounded change | Optional `[gams]` selection in the same immutable TOML snapshot, pre-bind validation, the GaMS-only single-target compact-JSON Chat Completions route (no instruction text read or sent, no fallback/redirect/retry, isolated `GAMS_API_KEY` credential), the 240-code-point context cap with sentence-boundary and grapheme-safe original-window edge trimming, and the §10/§14 notes above. |
+| Preserved | Built-in Qwen Responses flow as default; all-true protection defaults; historical revision records 18.1–18.11, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
+| Projections and evidence | A-CONFIG-01/map/manifest and exact byte measurements synchronized; focused real-wire, context-edge and entrypoint checks are actual and source-bound, final CI recorded independently. No future pass claim. |

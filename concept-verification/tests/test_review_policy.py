@@ -38,9 +38,6 @@ import protection_policy as pp  # noqa: E402
 import proxy  # noqa: E402
 import review_policy as rp  # noqa: E402
 from batch_review import (  # noqa: E402
-    BatchProposal,
-    BatchResult,
-    BatchUsage,
     build_prompt,
     build_request_body,
     prepare_targets,
@@ -868,7 +865,7 @@ class ProtectionPolicyWiringTests(unittest.TestCase):
         self.assertEqual(ctx.exception.reason, "unknown section")
         self.assertEqual(
             ctx.exception.detail,
-            "only the review, repair and protection tables are allowed",
+            "only the review, gams, repair and protection tables are allowed",
         )
         self.assertNotIn("attacker-section", str(ctx.exception))
 
@@ -1017,5 +1014,505 @@ class ProtectionPolicyWiringTests(unittest.TestCase):
                 proxy.main()
 
 
+
+
+# ---------------------------------------------------------------------------
+# Order 049-a: optional single-target GaMS reviewer selection
+# ---------------------------------------------------------------------------
+
+
+class GamsSelectionTests(unittest.TestCase):
+    """Strict [gams] selection parsing and enabled validation (049-a R1).
+
+    Disabled by default: older files without the section keep the
+    existing Qwen flow unchanged.  Enabled requires the explicit valid
+    HTTP(S) base ending /v1 (no userinfo/query/fragment), a nonblank
+    model alias and targets_per_call = 1, all with fixed content-free
+    refusals that never echo a value or credential.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _doc(
+        review: dict[str, object] | None = None,
+        gams: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        document: dict[str, object] = {"review": review if review is not None else {}}
+        if gams is not None:
+            document["gams"] = gams
+        return document
+
+    def test_absent_section_is_disabled_default(self) -> None:
+        self.assertEqual(
+            rp.parse_gams_policy_document({"review": {}}),
+            rp.GamsPolicy(enabled=False, base_url="", model=""),
+        )
+
+    def test_explicit_disabled_default_values(self) -> None:
+        self.assertEqual(
+            rp.parse_gams_policy_document(
+                self._doc(gams={"enabled": False, "base_url": "", "model": ""})
+            ),
+            rp.GamsPolicy(enabled=False, base_url="", model=""),
+        )
+
+    def test_shipped_file_selects_disabled_gams(self) -> None:
+        document = rp.load_config_document()
+        gams = rp.parse_gams_policy_document(document)
+        self.assertFalse(gams.enabled)
+        rp.validate_gams_selection(gams, rp.DEFAULT_POLICY)
+
+    def test_unknown_gams_key_refused_without_echo(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_gams_policy_document(self._doc(gams={"enabled": False, "api-key": "sentinel"}))
+        self.assertEqual(ctx.exception.label, "unknown key")
+        self.assertNotIn("api-key", str(ctx.exception))
+        self.assertNotIn("sentinel", str(ctx.exception))
+
+    def test_non_table_gams_section_refused(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_gams_policy_document(self._doc(gams="sentinel"))  # type: ignore[dict-item]
+        self.assertEqual(ctx.exception.label, "wrong type")
+
+    def test_enabled_must_be_exact_bool(self) -> None:
+        for bad in (1, 0, "true", None):
+            with self.subTest(value=bad), self.assertRaises(rp.ReviewPolicyError) as ctx:
+                rp.parse_gams_policy_document(self._doc(gams={"enabled": bad}))
+            self.assertEqual(ctx.exception.label, "wrong type")
+
+    def test_base_url_and_model_must_be_strings(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError):
+            rp.parse_gams_policy_document(self._doc(gams={"base_url": 5}))
+        with self.assertRaises(rp.ReviewPolicyError):
+            rp.parse_gams_policy_document(self._doc(gams={"model": True}))
+
+    def test_disabled_invalid_values_stay_inert(self) -> None:
+        # Content rules are enforced only when enabled; a disabled
+        # section with a nonempty placeholder URL still selects the
+        # Qwen flow.
+        gams = rp.parse_gams_policy_document(
+            self._doc(gams={"enabled": False, "base_url": "not-a-url", "model": "  "})
+        )
+        rp.validate_gams_selection(gams, rp.DEFAULT_POLICY)
+        self.assertFalse(gams.enabled)
+
+    def test_enabled_requires_valid_http_v1_base(self) -> None:
+        valid = ("http://127.0.0.1:8642/v1", "https://gams.example.net/v1")
+        for base in valid:
+            with self.subTest(base=base):
+                gams = rp.parse_gams_policy_document(
+                    self._doc(gams={"enabled": True, "base_url": base, "model": "gams-12b"})
+                )
+                rp.validate_gams_selection(gams, rp.DEFAULT_POLICY)
+        invalid = {
+            "no-scheme": "127.0.0.1:8642/v1",
+            "other-scheme": "ftp://host/v1",
+            "no-host": "http:///v1",
+            "no-v1": "http://host",
+            "trailing-slash": "http://host/v1/",
+            "prefix-v1": "http://host/v1x",
+            "userinfo": "http://user:pass@host/v1",
+            "query": "http://host/v1?x=1",
+            "fragment": "http://host/v1#f",
+            "blank": "   ",
+        }
+        for name, base in invalid.items():
+            with self.subTest(case=name), self.assertRaises(rp.ReviewPolicyError) as ctx:
+                gams = rp.parse_gams_policy_document(
+                    self._doc(gams={"enabled": True, "base_url": base, "model": "gams-12b"})
+                )
+                rp.validate_gams_selection(gams, rp.DEFAULT_POLICY)
+            self.assertEqual(ctx.exception.label, "invalid base url")
+            if base.strip():
+                self.assertNotIn(base.strip(), str(ctx.exception))
+
+    def test_enabled_requires_nonblank_model(self) -> None:
+        for model in ("", "   "):
+            with self.subTest(model=model), self.assertRaises(rp.ReviewPolicyError) as ctx:
+                gams = rp.parse_gams_policy_document(
+                    self._doc(gams={"enabled": True, "base_url": "http://host/v1", "model": model})
+                )
+                rp.validate_gams_selection(gams, rp.DEFAULT_POLICY)
+            self.assertEqual(ctx.exception.label, "wrong type")
+            self.assertIn("[gams]model", str(ctx.exception))
+
+    def test_enabled_requires_single_target_policy(self) -> None:
+        policy = replace(rp.DEFAULT_POLICY, targets_per_call=4)
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            gams = rp.parse_gams_policy_document(
+                self._doc(
+                    review={"targets_per_call": 4},
+                    gams={"enabled": True, "base_url": "http://host/v1", "model": "gams-12b"},
+                )
+            )
+            rp.validate_gams_selection(gams, policy)
+        self.assertEqual(ctx.exception.label, "invalid bound")
+        self.assertIn("targets_per_call = 1", str(ctx.exception))
+
+    def test_load_gams_policy_from_file(self) -> None:
+        path = _write(
+            self.tmp,
+            "gams.toml",
+            "[review]\n[gams]\nenabled = true\n"
+            "base_url = \"http://127.0.0.1:8642/v1\"\n"
+            "model = \"gams-12b\"\n",
+        )
+        gams = rp.load_gams_policy(path)
+        self.assertTrue(gams.enabled)
+        self.assertEqual(gams.base_url, "http://127.0.0.1:8642/v1")
+        self.assertEqual(gams.model, "gams-12b")
+        # SAME decoded snapshot as the review/protection parsers.
+        document = rp.load_config_document(path)
+        self.assertEqual(
+            rp.parse_gams_policy_document(document), gams
+        )
+        self.assertEqual(
+            pp.parse_protection_policy_document(document),
+            pp.DEFAULT_PROTECTION_POLICY,
+        )
+
+
+class GamsEntrypointWiringTests(unittest.TestCase):
+    """Actual proxy.main() GaMS wiring boundary (order 049-a, R1/R5).
+
+    Enabled [gams] selects the GaMS reviewer with the SAME effective
+    policy instance and ONLY the GAMS_API_KEY environment value (absent
+    means no Authorization key, never the Qwen/profile/client key);
+    invalid enabled selections refuse startup at the named pre-bind
+    point with a fixed content-free reason and no listener/model/corpus
+    work; disabled keeps the existing Qwen flow.
+    """
+
+    def setUp(self) -> None:
+        configured = os.environ.get("CONCEPT_PANDOC", "").strip()
+        if not configured:
+            raise unittest.SkipTest("qualified CONCEPT_PANDOC not configured")
+        self.pandoc = configured
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.index = self.tmp / "idx.sqlite"
+        connection = sqlite3.connect(self.index)
+        connection.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE unigram (word TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE bigram (phrase TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE trigram (phrase TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE middle (left_word TEXT, right_word TEXT, middle_word TEXT, count INTEGER,
+                PRIMARY KEY(left_word,right_word,middle_word));
+            """
+        )
+        connection.commit()
+        connection.close()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = {"CONCEPT_INDEX": str(self.index), "CONCEPT_PANDOC": self.pandoc}
+        env.update(extra)
+        return env
+
+    @staticmethod
+    def _construction_guard(records: list[object], name: str) -> Callable[..., object]:
+        def guard(*args: object, **kwargs: object) -> None:
+            records.append((args, kwargs))
+            raise AssertionError(f"{name} constructed under the wiring test")
+
+        return guard
+
+    def _expect_prebind_refusal(
+        self, env: dict[str, str], fragment: str, must_not_contain: str
+    ) -> None:
+        gams_calls: list[object] = []
+        reviewer_calls: list[object] = []
+        engine_calls: list[object] = []
+        server_calls: list[object] = []
+        import gams_reviewer
+
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                gams_reviewer,
+                "GamsReviewer",
+                self._construction_guard(gams_calls, "GamsReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard(reviewer_calls, "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard(engine_calls, "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard(server_calls, "ConceptProxy"),
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            proxy.main()
+        message = str(ctx.exception)
+        self.assertIn(fragment, message)
+        self.assertNotIn(must_not_contain, message)
+        self.assertEqual(gams_calls, [])
+        self.assertEqual(reviewer_calls, [])
+        self.assertEqual(engine_calls, [])
+        self.assertEqual(server_calls, [])
+
+    def _gams_toml(self, review: str = "") -> Path:
+        return _write(
+            self.tmp,
+            "gams-policy.toml",
+            "[review]\n"
+            + review
+            + "[gams]\nenabled = true\n"
+            + "base_url = \"http://127.0.0.1:8642/v1\"\n"
+            + "model = \"gams-12b\"\n",
+        )
+
+    def test_enabled_gams_selects_gams_reviewer_with_only_gams_key(self) -> None:
+        import gams_reviewer
+
+        gams_calls: list[object] = []
+        reviewer_calls: list[object] = []
+        server_calls: list[object] = []
+
+        class _Recorder:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                gams_calls.append((args, kwargs))
+                raise AssertionError("GamsReviewer constructed under the wiring test")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                self._env(
+                    **{
+                        rp.REVIEW_CONFIG_ENV: str(self._gams_toml()),
+                        "GAMS_API_KEY": "fake-gams-key",
+                        "QWEN_API_KEY": "fake-qwen-key",
+                        "CONCEPT_REVIEWER_PROFILE": "",
+                    }
+                ),
+                clear=True,
+            ),
+            mock.patch.object(gams_reviewer, "GamsReviewer", _Recorder),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard(reviewer_calls, "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard(reviewer_calls, "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard(server_calls, "ConceptProxy"),
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(len(gams_calls), 1)
+        args, kwargs = gams_calls[0]  # type: ignore[misc]
+        self.assertEqual(args, ("http://127.0.0.1:8642/v1", "gams-12b"))
+        # Isolated credential: ONLY the GAMS_API_KEY value; the Qwen key
+        # and profile are never read or forwarded on this route.
+        self.assertEqual(kwargs.get("api_key"), "fake-gams-key")
+        self.assertNotIn("fake-qwen-key", str(kwargs))
+        policy = kwargs.get("policy")
+        self.assertIsInstance(policy, rp.ReviewPolicy)
+        self.assertEqual(policy.targets_per_call, 1)
+        # The Qwen route and the listener were never reached.
+        self.assertEqual(reviewer_calls, [])
+        self.assertEqual(server_calls, [])
+
+    def test_enabled_gams_missing_prompt_file_does_not_refuse_startup(self) -> None:
+        # Order 049-a R1: the GaMS route never sends the reviewer
+        # instruction text, so the instruction file must NOT be read
+        # for this route - a missing prompt file (and a smaller prompt
+        # bound) must not refuse GaMS startup, while the [review]
+        # table is still strictly parsed from the same snapshot.
+        import gams_reviewer
+
+        gams_calls: list[object] = []
+        reviewer_calls: list[object] = []
+        server_calls: list[object] = []
+
+        class _Recorder:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                gams_calls.append((args, kwargs))
+                raise AssertionError("GamsReviewer constructed under the wiring test")
+
+        config = self._gams_toml("max_prompt_codepoints = 16\n")
+        absent = self.tmp / "absent-gams-prompt.txt"
+        with (
+            mock.patch.dict(
+                os.environ,
+                self._env(**{rp.REVIEW_CONFIG_ENV: str(config)}),
+                clear=True,
+            ),
+            mock.patch.object(rp, "SHIPPED_PROMPT_PATH", absent),
+            mock.patch.object(gams_reviewer, "GamsReviewer", _Recorder),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard(reviewer_calls, "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard(reviewer_calls, "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard(server_calls, "ConceptProxy"),
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(len(gams_calls), 1)
+        args, kwargs = gams_calls[0]  # type: ignore[misc]
+        self.assertEqual(args, ("http://127.0.0.1:8642/v1", "gams-12b"))
+        policy = kwargs.get("policy")
+        self.assertIsInstance(policy, rp.ReviewPolicy)
+        # The [review] table values still flow; the instruction
+        # snapshot is empty (never read on this route).
+        self.assertEqual(policy.max_prompt_codepoints, 16)
+        self.assertEqual(policy.prompt_text, "")
+        self.assertEqual(reviewer_calls, [])
+        self.assertEqual(server_calls, [])
+
+    def test_enabled_gams_without_key_selects_gams_reviewer_keyless(self) -> None:
+        import gams_reviewer
+
+        gams_calls: list[object] = []
+
+        class _Recorder:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                gams_calls.append((args, kwargs))
+                raise AssertionError("GamsReviewer constructed under the wiring test")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                self._env(
+                    **{
+                        rp.REVIEW_CONFIG_ENV: str(self._gams_toml()),
+                        "QWEN_API_KEY": "fake-qwen-key",
+                    }
+                ),
+                clear=True,
+            ),
+            mock.patch.object(gams_reviewer, "GamsReviewer", _Recorder),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(proxy, "RepairEngine", self._construction_guard([], "RepairEngine")),
+            mock.patch.object(proxy, "ConceptProxy", self._construction_guard([], "ConceptProxy")),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(len(gams_calls), 1)
+        _args, kwargs = gams_calls[0]  # type: ignore[misc]
+        # Absent GAMS_API_KEY means NO Authorization key - never the
+        # Qwen key.
+        self.assertEqual(kwargs.get("api_key"), None)
+        self.assertNotIn("fake-qwen-key", str(kwargs))
+
+    def test_enabled_gams_invalid_base_refuses_before_bind(self) -> None:
+        bad = _write(
+            self.tmp,
+            "bad-gams.toml",
+            "[review]\n[gams]\nenabled = true\n"
+            "base_url = \"http://127.0.0.1:8642/sentinel\"\n"
+            "model = \"gams-12b\"\n",
+        )
+        self._expect_prebind_refusal(
+            self._env(**{rp.REVIEW_CONFIG_ENV: str(bad)}),
+            "review config: invalid base url",
+            "sentinel",
+        )
+
+    def test_enabled_gams_blank_model_refuses_before_bind(self) -> None:
+        bad = _write(
+            self.tmp,
+            "blank-model.toml",
+            "[review]\n[gams]\nenabled = true\n"
+            "base_url = \"http://127.0.0.1:8642/v1\"\n"
+            "model = \"\"\n",
+        )
+        self._expect_prebind_refusal(
+            self._env(**{rp.REVIEW_CONFIG_ENV: str(bad)}),
+            "review config: wrong type",
+            "gams-12b",
+        )
+
+    def test_enabled_gams_multi_target_refuses_before_bind(self) -> None:
+        bad = self._gams_toml(review="targets_per_call = 4\n")
+        self._expect_prebind_refusal(
+            self._env(**{rp.REVIEW_CONFIG_ENV: str(bad)}),
+            "review config: invalid bound",
+            "gams-12b",
+        )
+
+    def test_disabled_gams_keeps_qwen_flow(self) -> None:
+        reviewer_calls: list[object] = []
+        server_calls: list[object] = []
+
+        class _QwenRecorder:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                reviewer_calls.append((args, kwargs))
+                raise AssertionError("ResponsesReviewer constructed under the wiring test")
+
+        toml = _write(
+            self.tmp,
+            "disabled-gams.toml",
+            "[review]\n[gams]\nenabled = false\nbase_url = \"\"\nmodel = \"\"\n",
+        )
+        with (
+            mock.patch.dict(
+                os.environ,
+                self._env(
+                    **{
+                        rp.REVIEW_CONFIG_ENV: str(toml),
+                        "QWEN_API_KEY": "fake-qwen-key",
+                        "GAMS_API_KEY": "fake-gams-key",
+                    }
+                ),
+                clear=True,
+            ),
+            mock.patch.object(proxy, "ResponsesReviewer", _QwenRecorder),
+            mock.patch.object(proxy, "RepairEngine", self._construction_guard([], "RepairEngine")),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard(server_calls, "ConceptProxy"),
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(len(reviewer_calls), 1)
+        _args, kwargs = reviewer_calls[0]  # type: ignore[misc]
+        # The existing Qwen route: no explicit api_key is passed on the
+        # Qwen flow (its established environment behavior is unchanged),
+        # and no GaMS material leaks into the Qwen construction.
+        self.assertNotIn("api_key", kwargs)
+        self.assertNotIn("fake-gams-key", str(kwargs))
+        self.assertEqual(server_calls, [])
 if __name__ == "__main__":
     unittest.main()

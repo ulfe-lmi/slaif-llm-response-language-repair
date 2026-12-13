@@ -19,7 +19,9 @@ startup with a fixed content-free label, never echoing the value.
 
 ``[repair]`` and ``[protection]`` are sibling sections of the same
 document as ``[review]``; the review parser accepts (but does not read)
-these two sections and vice versa.
+these two sections and vice versa.  The optional ``[gams]`` section
+(order 049-a) is accepted but never read here (the review loader owns
+it).
 """
 
 from __future__ import annotations
@@ -28,16 +30,18 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from review_policy import load_config_document
+from review_policy import GAMS_SECTION, load_config_document
 
 REPAIR_SECTION = "repair"
 PROTECTION_SECTION = "protection"
 REPAIR_ENABLED_KEY = "enabled"
 
-#: The only sections this document may contain (order 048-a): the
-#: review policy's own section plus the two sections owned here.
+#: The only sections this document may contain (order 048-a, plus the
+#: optional [gams] sibling accepted but never read, order 049-a): the
+#: review policy's own section, the gams policy's own section plus the
+#: two sections owned here.
 ALLOWED_SECTIONS: frozenset[str] = frozenset(
-    {"review", REPAIR_SECTION, PROTECTION_SECTION}
+    {"review", GAMS_SECTION, REPAIR_SECTION, PROTECTION_SECTION}
 )
 
 #: The complete closed vocabulary of the 24 ``[protection]`` keys
@@ -142,8 +146,8 @@ DEFAULT_PROTECTION_POLICY = ProtectionPolicy()
 def parse_protection_policy_document(document: Any) -> ProtectionPolicy:
     """Strictly parse one decoded TOML document into a ProtectionPolicy.
 
-    Unknown top-level sections (anything but ``review``, ``repair`` and
-    ``protection``), unknown ``[repair]``/``[protection]`` keys and any
+    Unknown top-level sections (anything but ``review``, ``gams``,
+    ``repair`` and ``protection``), unknown ``[repair]``/``[protection]`` keys and any
     non-boolean value fail with a fixed content-free label; absent
     sections/keys take the documented all-true defaults.  The ``[review]``
     table is accepted but never read here (the review loader owns it);
@@ -157,7 +161,7 @@ def parse_protection_policy_document(document: Any) -> ProtectionPolicy:
             # name is never echoed; only the allowed section names are.
             raise _fail(
                 "unknown section",
-                "only the review, repair and protection tables are allowed",
+                "only the review, gams, repair and protection tables are allowed",
             )
     values: dict[str, Any] = {}
     repair = document.get(REPAIR_SECTION)
