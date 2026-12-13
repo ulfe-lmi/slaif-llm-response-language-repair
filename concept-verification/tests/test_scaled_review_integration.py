@@ -2596,7 +2596,8 @@ class CrossBatchInteractionTests(_ScaledHarnessCase):
             _write_toml(
                 Path(self.policy_dir),
                 "policy.toml",
-                "[review]\ncharacters_per_call = 7\ntargets_per_call = 1\n",
+                "[review]\ncharacters_per_call = 7\ntargets_per_call = 1\n"
+                "post_llm_verification = true\n",
             )
         )
         self.assertEqual(policy.characters_per_call, 7)
@@ -3507,7 +3508,9 @@ class OneTargetDefaultTests(_ScaledHarnessCase):
         )
         self.assertEqual(omitted.targets_per_call, 1)
         self.assertEqual(omitted.max_prompt_codepoints, 16384)
-        self.assertEqual(omitted.post_llm_verification, True)
+        # Owner direction under order 050-a: the omitted field now
+        # inherits the shipped default false.
+        self.assertEqual(omitted.post_llm_verification, False)
 
     def test_default_policy_sends_exactly_one_target_per_review_call(self) -> None:
         answer = _long_answer()

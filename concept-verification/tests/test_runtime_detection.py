@@ -20,6 +20,7 @@ from __future__ import annotations
 import http.client
 import json
 import sqlite3
+import dataclasses
 import sys
 import tempfile
 import threading
@@ -35,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 
 import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
+import review_policy  # noqa: E402
 from batch_review import BatchProposal, BatchTarget  # noqa: E402
 from detector import Candidate  # noqa: E402
 from detector import detect as _raw_detect  # noqa: E402
@@ -1026,7 +1028,13 @@ class EngineProofTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _engine(self, db: Path, reviewer: Reviewer) -> RepairEngine:
-        return RepairEngine(db, reviewer, pandoc=_real_spec())
+        # Owner direction under order 050-a: the shipped default of
+        # post_llm_verification is false; this class proves the STRICT
+        # corpus acceptance semantics, so it pins explicit true.
+        policy = dataclasses.replace(
+            review_policy.DEFAULT_POLICY, post_llm_verification=True
+        )
+        return RepairEngine(db, reviewer, pandoc=_real_spec(), policy=policy)
 
     def test_word_useful_target_assigned_before_one_review(self) -> None:
         reviewer = _ScriptedBatchReviewer(_replace_with("omega"))

@@ -318,7 +318,7 @@ configured bounds.
 | `max_response_bytes` | bytes | 32768 | One batch response payload; also bounds the owned transport read limit. |
 | `timeout_seconds` | seconds | 15.0 | Absolute whole-exchange deadline for ONE batch; re-anchored per batch. |
 | `reasoning_effort` | name | `"low"` | Reviewer-only wire field, sent as `reasoning = { "effort": … }`. |
-| `post_llm_verification` | boolean | `true` | Post-LLM corpus linguistic approval switch; `false` skips ONLY that approval at both acceptance stages. Every structural guard stays mandatory. |
+| `post_llm_verification` | boolean | `false` | Post-LLM corpus linguistic approval switch (default `false` since the binding owner direction under order 050-a); an explicit `true` runs the strict corpus approval at both acceptance stages. Every structural guard stays mandatory in both modes. |
 | `prompt_file` | path | *(shipped file)* | Active reviewer instruction file: absolute, or relative to the selected TOML file's directory. Omitted key uses the shipped `reviewer-prompt.txt`; no fallback. |
 
 Standard effort names: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
@@ -356,15 +356,22 @@ prompt_file = "/absolute/path/to/my-reviewer-prompt.txt"
 ```
 
 **Post-LLM linguistic verification.** `post_llm_verification` is an exact
-boolean. The default `true` keeps the current strict behavior: after the
+boolean, and the default is now `false` (binding owner direction under
+order 050-a): the post-review corpus linguistic approval is OFF by
+default, so a structurally safe local proposal is accepted even without
+corpus support, under the fixed `accepted-llm-proposal` detail label
+(never an independent-evidence claim). Migration note: an older
+configured file that omitted `post_llm_verification` previously ran
+with the strict approval ON (the old default was `true`); from this
+version that same file inherits the new default and runs with the
+approval OFF. To keep the previous strict behavior, set
+`post_llm_verification = true` explicitly in that file and restart. An
+explicit `true` opts into the strict behavior at both the individual
+and the composed stage: after the
 reviewer proposes local edits, every accepted proposal must also pass the
 corpus-based linguistic approval (positive replacement counts and
 supported local evidence), or it is rejected and the completed original is
-kept. An explicit `false` skips ONLY that post-review corpus linguistic
-approval, at both the individual and the composed stage: a structurally
-safe local proposal is accepted even without corpus support, under the
-fixed `accepted-llm-proposal` detail label (never an
-independent-evidence claim). That tradeoff may lower linguistic
+kept. That tradeoff may lower linguistic
 reliability: the proxy no longer vetoes phrases the corpus does not
 support. Every structural guard in the `[protection]` table below
 (all `true` by default) stays in force in both modes — exact original
@@ -376,13 +383,13 @@ selective detector still runs unchanged and still requires the corpus to
 find any suspicion at all. The value must be an exact boolean (integers
 `0`/`1`, strings and null are refused at startup with the fixed
 content-free reason), is never sent to the reviewer, and applies only
-after a restart (no hot reload). To disable post-LLM linguistic
-verification, set `post_llm_verification = false` in the selected
-`[review]` table and restart the proxy:
+after a restart (no hot reload). To opt back into the strict corpus
+approval, set `post_llm_verification = true` in the selected `[review]`
+table and restart the proxy:
 
 ```toml
 [review]
-post_llm_verification = false
+post_llm_verification = true
 ```
 
 - **The allowance is not the call count.** `B` is a maximum: no eligible
@@ -533,6 +540,67 @@ tests only, and no live quality claim is made.
 Operator rollback: set `enabled = false` (or remove the whole `[gams]`
 table) and stop and restart the proxy (no hot reload); the Qwen flow
 returns exactly as it was.
+
+### Optional COLESLAW aggregate index
+
+The same selected TOML file may also carry an optional `[coleslaw]`
+table (shipped default: disabled) that supplies the opt-in GaMS
+route with attested evidence from a local offline aggregate. It
+affects two things only: the attested ADJ-NOUN **agreement alarm** is
+prioritized over rare-single-word suspicions when both fire, and the
+attested close-spelling forms fill the `moznosti` spelling-suggestion
+array. It never enables a route, never weakens an acceptance or
+protection gate, and no raw document text is stored or sent.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | exact boolean, default `false` | Opens and schema-validates the index at startup. |
+| `index_path` | string, default empty | When enabled: explicit nonblank index file path, used exactly as written (absolute, or relative to the proxy working directory). |
+
+Step by step:
+
+1. Build the index offline from the COLESLAW CLASSLA output with the
+   pinned operator guide:
+   [`concept-verification/COLESLAW.md`](concept-verification/COLESLAW.md)
+   (pyarrow build-time only, no proxy dependency, no raw text in the
+   output, atomic write).
+2. Add the table to the selected TOML file. Enabling it requires the
+   GaMS route to be enabled as well (`[review] targets_per_call = 1`):
+
+   ```toml
+   [gams]
+   enabled = true
+   base_url = "https://gams.example/v1"
+   model = "<operator model alias>"
+
+   [coleslaw]
+   enabled = true
+   index_path = "/absolute/path/to/coleslaw-index.sqlite"
+   ```
+
+3. Stop and restart the proxy (no hot reload). Startup enforces the
+   enabled rules (GaMS enabled, nonblank `index_path`) and opens the
+   index read-only, validating its versioned schema before any bind; a
+   missing, non-regular, symlinked or incompatible file, a non-boolean
+   `enabled`, or an enabled index without the GaMS route refuses
+   startup with a fixed content-free reason. There is no fallback,
+   search or empty index.
+
+Risk: a suggested correction can make CORRECT text worse. The
+alternatives are attested aggregate forms, not context-checked
+grammar: for rare terms and for dual or ambiguous forms (several
+supported Case/Gender/Number values, or two material lemma/POS groups)
+the attested neighbor may be the wrong word for the sentence, and
+applying the suggestion degrades an already-correct answer. The
+reviewer may still decline (a `null` reply keeps the original) and
+every detection, acceptance and protection gate stays in force, but
+the suggestion channel is a precision tradeoff, not a correctness
+guarantee.
+
+Older external files without the table behave exactly as before
+(disabled; no aggregate index is ever consulted). Operator rollback:
+set `enabled = false` (or remove the whole `[coleslaw]` table) and
+restart; the route behaves exactly as it did.
 
 ## Original answer and applied-edit details
 

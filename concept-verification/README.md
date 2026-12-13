@@ -82,7 +82,11 @@ semantics.
 - **Acceptance.** Strict lexical acceptance: an accepted replacement is 1–4
   lexical words with summed word-character length ≤ 80; each proposed
   replacement is bounded at 128 code points and 8 words, and multiword
-  cases need fixed-anchor phrase evidence. A rejected proposal keeps its
+  cases need fixed-anchor phrase evidence. The post-review corpus
+  linguistic approval (`post_llm_verification`) is off by default since
+  the owner direction under order 050-a; every structural guard remains
+  mandatory in both modes, and explicit `true` keeps the strict corpus
+  behavior unchanged. A rejected proposal keeps its
   original; an ordinary interacting conflict group reverts only its own
   spans while independently supported edits survive.
 - **Failure.** Any optional-stage technical failure (Pandoc, evidence,
@@ -108,7 +112,7 @@ grouped by runtime concern:
 - **Main-upstream generation**
   - [upstream_setup.py](upstream_setup.py) and [upstream_worker.py](upstream_worker.py) — bounded main-upstream setup and owned fetch.
 - **Reviewer**
-  - [review_policy.py](review_policy.py), [repair-proxy.toml](repair-proxy.toml) and [reviewer-prompt.txt](reviewer-prompt.txt) — the immutable operator review policy, including the exact-bool `post_llm_verification` switch (default `true`: strict corpus approval; `false` skips only that post-review corpus linguistic approval, never any structural guard), and its shipped adjacent default file. The active reviewer instruction is loaded once at startup from the shipped `reviewer-prompt.txt` (or an operator-selected `[review] prompt_file`, absolute or relative to the selected TOML file's directory) — never from baked-in code, with no fallback; the batch-v1 framing, strict response schema and every configured bound stay mandatory whatever the wording says, and `[protection]` controls the named guards (all true by default). The same selected file also carries `[repair] enabled` (global repair bypass) and the 24 `[protection]` switches (exact booleans, all default `true`, no hot reload; see INSTALL.md "Review policy configuration").
+  - [review_policy.py](review_policy.py), [repair-proxy.toml](repair-proxy.toml) and [reviewer-prompt.txt](reviewer-prompt.txt) — the immutable operator review policy, including the exact-bool `post_llm_verification` switch (default `false` since the binding owner direction under order 050-a, a reversible explicit operator setting: structurally safe proposals are accepted without corpus evidence under the honest `accepted-llm-proposal` label; explicit `true` restores the strict corpus approval unchanged; neither mode skips any structural guard), and its shipped adjacent default file. The active reviewer instruction is loaded once at startup from the shipped `reviewer-prompt.txt` (or an operator-selected `[review] prompt_file`, absolute or relative to the selected TOML file's directory) — never from baked-in code, with no fallback; the batch-v1 framing, strict response schema and every configured bound stay mandatory whatever the wording says, and `[protection]` controls the named guards (all true by default). The same selected file also carries `[repair] enabled` (global repair bypass) and the 24 `[protection]` switches (exact booleans, all default `true`, no hot reload; see INSTALL.md "Review policy configuration").
   - [review_transport.py](review_transport.py) and [review_worker.py](review_worker.py) — isolated non-streaming reviewer exchange.
   - [batch_review.py](batch_review.py) — occurrence-addressed proposal batches and caps.
   - [qwen_client.py](qwen_client.py) — reviewer HTTP client, typed completed envelope.
@@ -120,6 +124,7 @@ grouped by runtime concern:
 - **Evidence, detection and acceptance**
   - [runtime_corpus.py](runtime_corpus.py) — read-only index access, UNAVAILABLE/CENSORED semantics.
   - [detector.py](detector.py) and [runtime_detection.py](runtime_detection.py) — CPU detection and target selection.
+  - [coleslaw_index.py](coleslaw_index.py) and [build_coleslaw.py](build_coleslaw.py) — the optional read-only COLESLAW aggregate-evidence index and its offline builder (order 050-a): the opt-in `[coleslaw]` table (disabled by default) routes attested agreement-pair and close-spelling candidates into detection before ranking, with the attested alternatives carried in the GaMS `moznosti` array only on the enabled route (see INSTALL.md).
   - [evidence_budget.py](evidence_budget.py) — finite evidence lookup budget.
   - [runtime_acceptance.py](runtime_acceptance.py) — one runtime lexical-acceptance policy.
   - [analysis_policy.py](analysis_policy.py) — bounded analysis eligibility policy.

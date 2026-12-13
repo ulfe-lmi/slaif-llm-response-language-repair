@@ -49,7 +49,8 @@ engineering policy, not a quality result):
 
    The R2-R5 corpus rules above (items 4-6) apply when the policy
    switch ``post_llm_verification`` (order 046-a, exact bool,
-   default true) is true: the current strict corpus-based linguistic
+   default false since the owner direction under order 050-a)
+   is true: the current strict corpus-based linguistic
    approval, unchanged.  With explicit false the SAME function still
    runs EVERY structural guard (items 1-3, including the lexical-
    unit shape rules, which are machine-content safety, not corpus
@@ -363,7 +364,8 @@ def accept(
     ``repair.accept``; the composed-validation pass routes to this
     same callable so individual and combined stages cannot drift.
 
-    ``post_llm_verification`` (order 046-a, default true): true runs
+    ``post_llm_verification`` (order 046-a; default false since the
+    binding owner direction under order 050-a): true runs
     the identical strict linguistic behavior with the existing
     labels; false, after EVERY structural guard above (stale bounds,
     whole-token mapping, stale neighbors, protection, barriers,

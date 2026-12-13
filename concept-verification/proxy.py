@@ -75,10 +75,14 @@ from responses_contract import (
 from review_policy import DEFAULT_POLICY, ReviewPolicy
 from review_policy import (
     GAMS_API_KEY_ENV,
+    ColeslawPolicy,
     ReviewPolicyError,
+    load_coleslaw_policy,
     load_gams_policy,
     load_review_policy,
+    parse_coleslaw_policy_document,
     parse_review_policy_document,
+    validate_coleslaw_selection,
     validate_gams_selection,
     validate_reviewer_timeout,
 )
@@ -91,7 +95,7 @@ from review_policy import load_config_document
 from protection_policy import load_protection_policy
 from runtime_acceptance import accept
 from runtime_corpus import RuntimeCorpus, RuntimeCorpusError
-from runtime_detection import detect
+from runtime_detection import ColeslawLookupError, detect
 
 # Native accepted-object class captured at import time.  BaseServer
 # types the accepted request as the TCP/UDP union; this TCP
@@ -1083,6 +1087,17 @@ class RepairEngine:
     # construction (direct core use, tests, the Qwen route) byte-
     # identical.
     gams_edge_trim: bool = False
+    # Optional COLESLAW aggregate-evidence index (order 050-a, R3):
+    # the validated read-only index opened ONCE at the normal entry
+    # point on the enabled [coleslaw] route, injected into the
+    # detector for the bounded pre-ranking pass (attested
+    # agreement-phrase candidates, attested close-spelling
+    # suggestions for single-word candidates).  None on every
+    # non-COLESLAW construction (direct core use, tests, the Qwen
+    # route) keeps the detector call byte-identical.  Operational
+    # lookup failure is the same fail-closed evidence boundary as an
+    # early RuntimeCorpus error.
+    coleslaw: object | None = None
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1489,6 +1504,12 @@ class RepairEngine:
                 # overlap selection; the obsolete hidden fixed cap is
                 # gone, and N=0 (no eligible suspicion possible)
                 # admits zero targets.
+                # Order 050-a, R3: the optional index is passed ONLY
+                # when enabled - the default (no-index) detect call
+                # keeps its exact historical call shape.
+                detect_kwargs: dict[str, object] = {}
+                if self.coleslaw is not None:
+                    detect_kwargs["coleslaw"] = self.coleslaw
                 candidates = detect(
                     text,
                     corpus,
@@ -1496,10 +1517,19 @@ class RepairEngine:
                     mode=self.mode,
                     maximum=self.policy.selection_maximum(len(text)),
                     policy=self.protection,
+                    **detect_kwargs,
                 )
             except RuntimeCorpusError as exc:
                 # Detection queried the index: same early boundary - exact
                 # completed original with zero edits and zero review calls.
+                return self._fail_closed_evidence(
+                    text, raw_started, exc.reason, "early"
+                )
+            except ColeslawLookupError as exc:
+                # Operational COLESLAW lookup failure (order 050-a, R3):
+                # the same early fail-closed boundary - exact completed
+                # original with zero edits and zero review calls, fixed
+                # content-free label, no exception content echoed.
                 return self._fail_closed_evidence(
                     text, raw_started, exc.reason, "early"
                 )
@@ -1604,6 +1634,16 @@ class RepairEngine:
                     (item.candidate.start, item.candidate.end, item.candidate.text)
                     for item in prepared
                 )
+                # Order 050-a, R4: the bounded attested alternatives ride
+                # on the candidates' evidence (empty on every
+                # non-COLESLAW route) and are aligned with occurrences
+                # for the opt-in GaMS moznosti array only.
+                prepared_suggestions = tuple(
+                    tuple(
+                        item.candidate.evidence.get("coleslaw_suggestions", ())
+                    )
+                    for item in prepared
+                )
                 protected = tuple((item.start, item.end) for item in intervals)
                 # Select/prepare ALL occurrences against the same
                 # immutable original BEFORE any dispatch: consecutive
@@ -1672,6 +1712,9 @@ class RepairEngine:
                             id_offset=offset,
                             protection=self.protection,
                             gams_edge_trim=self.gams_edge_trim,
+                            suggestions=prepared_suggestions[
+                                offset : offset + policy.targets_per_call
+                            ],
                         )
                         if targets is None:
                             # Invalid/stale/protected/oversized preparation
@@ -3808,6 +3851,32 @@ def main() -> int:
             validate_gams_selection(gams, policy)
     except ReviewPolicyError as exc:
         raise SystemExit(str(exc)) from None
+    # Optional COLESLAW aggregate-evidence index selection (order
+    # 050-a, R3): parsed from the SAME decoded startup snapshot as the
+    # review, protection and GaMS policies; disabled by default (older
+    # files without the [coleslaw] table never consult an aggregate
+    # index).  Enabled requires the GaMS reviewer to be enabled (the
+    # index only feeds the opt-in GaMS route: detection suspicion and
+    # attested moznosti alternatives, never the built-in Qwen flow)
+    # and an explicit index file name - validated EQUALLY before any
+    # bind with the same fixed content-free refusal style.
+    try:
+        coleslaw = parse_coleslaw_policy_document(document=config_document)
+        if coleslaw.enabled:
+            validate_coleslaw_selection(coleslaw, gams)
+    except ReviewPolicyError as exc:
+        raise SystemExit(str(exc)) from None
+    # The optional index is opened ONCE and schema-validated before
+    # any bind (order 050-a, R3): an incompatible or missing file is a
+    # clear startup failure, never a fallback, search or empty index.
+    coleslaw_index: object | None = None
+    if coleslaw.enabled:
+        from coleslaw_index import ColeslawIndex
+
+        try:
+            coleslaw_index = ColeslawIndex(Path(coleslaw.index_path))
+        except ValueError as exc:
+            raise SystemExit(f"coleslaw index: {exc}") from None
     # Mandatory qualified-Pandoc startup check (order 013-a, requirements 2
     # and 12): executable presence, exact version and reader capability,
     # verified before the proxy accepts any traffic (before the HTTP bind).
@@ -3951,6 +4020,7 @@ def main() -> int:
             policy=policy,
             protection=protection,
             gams_edge_trim=gams.enabled,
+            coleslaw=coleslaw_index,
         ),
         header_timeout=float(
             os.environ.get(

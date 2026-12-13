@@ -18,12 +18,12 @@
   "ARCHITECTURE-for-agents.md": {
    "bytes": 19997,
    "class": "generated",
-   "sha256": "f0437aadd50cd055fa8b73a1350546c4b92ec79b2932be269cafc04fa56c4cde"
+   "sha256": "5a0aea2ddd52e723c6d02ca1b49c002fb62e696ba54bbbd1337faa2feb2ed62a"
   },
   "ARCHITECTURE.md": {
-   "bytes": 99516,
+   "bytes": 105176,
    "class": "immutable",
-   "sha256": "f22b46277a9117c19ea3358c947436966035003c17a2ef52c7a63df7757a530c"
+   "sha256": "9dc12a97a6ea30b976f7400c8fba0f99eeb98b8a5324fd1533a6a82d5fc0a31b"
   },
   "CRITICAL.md": {
    "bytes": 10684,
@@ -31,9 +31,9 @@
    "sha256": "a9ea5fa5db2affabf0f85710f41e37e73b108c0236a58b7efb9c17cb36a07e9e"
   },
   "INSTALL.md": {
-   "bytes": 41000,
+   "bytes": 44321,
    "class": "generated",
-   "sha256": "6229b42c2b72acb58c93a226b11dc14a5f26a7a6f50c0cc8f347e785adc65667"
+   "sha256": "5faa0d763e3581b96ad8ec8edb6435d6b2b0331bcef5e236be26f2b811721faf"
   },
   "LICENSE": {
    "bytes": 11357,
@@ -56,9 +56,9 @@
    "sha256": "fd49f411d3f49cfb132994ae6b4b3737a69b14407b673e8cd31b5f183417d60b"
   },
   "README.md": {
-   "bytes": 7113,
+   "bytes": 6954,
    "class": "generated",
-   "sha256": "4ddda7cee859e29ac459e7617cdb5a88a847421b70a7d67b101612f230268f9b"
+   "sha256": "f02a38c1c24dd311316df028267c737b20788058090ea5b1e154f8b5e6df2f0c"
   },
   "SECURITY.md": {
    "bytes": 2266,
@@ -426,14 +426,14 @@
    "sha256": "0a0ebb38c04b03d56344e78cb5926ebb0b2bcffce55ef4b8fa2d4a4ee955aa4c"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 77702,
+   "bytes": 79119,
    "class": "generated",
-   "sha256": "a16c989827856040129a393634d494aeacf1f61589f5e197cb65120a91e3a76c"
+   "sha256": "30ab4fd9ff40009be0efe0fe842a84979380abae1c5c53ca3c306735d3ef223e"
   },
   "oap/governance/MANIFEST.json": {
-   "bytes": 81989,
+   "bytes": 83406,
    "class": "generated",
-   "sha256": "afd2681195c2c5057b643a8307133a5bfde9413f26da7d0927a5fb5e53268300"
+   "sha256": "ec57216aa8f11242b04593b8486665bd08f22f19bb1d97cf26ad037fc92923cf"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,

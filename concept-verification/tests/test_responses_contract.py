@@ -62,8 +62,13 @@ _REVIEW_KEY = "review-key-synthetic"
 # requests two targets per review call.  This is a TEST FIXTURE
 # policy, never the product default: the actual runtime default
 # stays DEFAULT_POLICY (one span per review call) and any explicit
-# caller policy always wins.
-TWO_TARGET_FIXTURE_POLICY = replace(DEFAULT_POLICY, targets_per_call=2)
+# caller policy always wins.  The legacy fixtures document the STRICT
+# corpus approval, so post_llm_verification is pinned explicit true
+# since the shipped default became false under the owner direction of
+# order 050-a.
+TWO_TARGET_FIXTURE_POLICY = replace(
+    DEFAULT_POLICY, targets_per_call=2, post_llm_verification=True
+)
 # All words are in the tiny test lexicon: a valid completed answer with
 # zero detector candidates, hence zero review calls (established by
 # EngineBatchTests.test_no_candidates_zero_calls).

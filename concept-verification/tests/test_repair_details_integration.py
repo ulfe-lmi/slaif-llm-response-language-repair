@@ -2225,7 +2225,8 @@ class DetailsComposedRollbackTests(_DetailsCase):
             _write_toml(
                 self.policy_dir,
                 "policy.toml",
-                "[review]\ncharacters_per_call = 7\ntargets_per_call = 1\n",
+                "[review]\ncharacters_per_call = 7\ntargets_per_call = 1\n"
+                "post_llm_verification = true\n",
             )
         )
         self.assertEqual(policy.characters_per_call, 7)

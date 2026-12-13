@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from config import (
@@ -106,6 +107,14 @@ class BatchTarget:
     after_target: str
     truncated_before: bool
     truncated_after: bool
+    # Bounded attested local alternatives for the opt-in GaMS
+    # ``moznosti`` array only (order 050-a, R4): populated exclusively
+    # from the validated COLESLAW index on the enabled [coleslaw]
+    # route (the Qwen batch-v1 wire never carries them); the default
+    # empty tuple keeps every existing construction and wire byte-
+    # identical.  At most four distinct nonblank strings, each within
+    # the fixed replacement bounds and never the original target.
+    suggestions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -148,6 +157,7 @@ def prepare_targets(
     id_offset: int = 0,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     gams_edge_trim: bool = False,
+    suggestions: Sequence[Sequence[str]] = (),
 ) -> tuple[BatchTarget, ...] | None:
     """Prepare at most ``policy.targets_per_call`` bounded targets.
 
@@ -172,8 +182,24 @@ def prepare_targets(
     is trimmed inward.  A complete cluster fully inside the window is
     preserved.  The default ``False`` keeps the batch-v1 slices byte-
     identical.
+
+    ``suggestions`` (order 050-a, R4) is an optional sequence aligned
+    with ``occurrences`` carrying the bounded attested local
+    alternatives produced by the opt-in COLESLAW index (absent or
+    empty on every non-COLESLAW route).  An aligned length mismatch is
+    an invalid preparation (the caller returns the completed original);
+    each per-target value is re-bounded STRUCTURALLY only - string,
+    nonblank, distinct, never the original target, at most 128 code
+    points and 8 words, at most four kept in the supplied
+    deterministic order - and the survivors ride on the target for
+    the GaMS ``moznosti`` array.  The batch-v1 Qwen serialization
+    (``build_prompt``) never reads the field, so the non-opt-in wire
+    is unchanged.
     """
     if len(occurrences) > policy.targets_per_call:
+        return None
+    if len(suggestions) not in (0, len(occurrences)):
+        # Misaligned suggestion list: invalid preparation, fail closed.
         return None
     length = len(text)
     targets: list[BatchTarget] = []
@@ -253,10 +279,45 @@ def prepare_targets(
                 after_target=text[end:after_edge],
                 truncated_before=truncated_before,
                 truncated_after=truncated_after,
+                suggestions=_sanitize_suggestions(
+                    suggestions[index] if suggestions else (), target_text
+                ),
             )
         )
         previous_end = end
     return tuple(targets)
+
+
+def _sanitize_suggestions(
+    values: Sequence[str], target_text: str
+) -> tuple[str, ...]:
+    """Structurally re-bound per-target attested alternatives (order
+    050-a, R4).
+
+    The COLESLAW index contract already returns deterministic 0-4
+    distinct nonblank local alternatives that never equal the
+    original; this keeps only the values that also survive the fixed
+    replacement bounds (string, nonblank, distinct, never the
+    original target, at most
+    ``REVIEW_BATCH_MAX_REPLACEMENT_CODEPOINTS`` code points and
+    ``REVIEW_BATCH_MAX_REPLACEMENT_WORDS`` words, at most four total,
+    in the supplied deterministic order).  It never invents, rewrites
+    or ranks alternatives linguistically; the acceptance stage remains
+    the only linguistic gate."""
+    cleaned: list[str] = []
+    for item in values:
+        if type(item) is not str or not item.strip():
+            continue
+        if item == target_text or item in cleaned:
+            continue
+        if len(item) > REVIEW_BATCH_MAX_REPLACEMENT_CODEPOINTS:
+            continue
+        if len(item.split()) > REVIEW_BATCH_MAX_REPLACEMENT_WORDS:
+            continue
+        cleaned.append(item)
+        if len(cleaned) >= 4:
+            break
+    return tuple(cleaned)
 
 
 def build_prompt(

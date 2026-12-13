@@ -235,7 +235,12 @@ class _GamsHarness:
         self.gams_server = _LoopbackServer("gams-endpoint", self._gams_handle)
         self.main_server.start()
         self.gams_server.start()
-        self.policy = replace(review_policy.DEFAULT_POLICY)
+        # The 049-a acceptance regression documents the STRICT corpus
+        # approval: explicit true since the shipped default became
+        # false under the owner direction of order 050-a.
+        self.policy = replace(
+            review_policy.DEFAULT_POLICY, post_llm_verification=True
+        )
         self.reviewer = GamsReviewer(
             f"http://127.0.0.1:{self.gams_server.port}/v1",
             "gams-12b",

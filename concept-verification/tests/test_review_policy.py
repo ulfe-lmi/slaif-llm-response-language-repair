@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import shutil
 import sys
 import tempfile
 import unittest
@@ -64,9 +65,11 @@ class ShippedFileTests(unittest.TestCase):
         self.assertTrue(rp.SHIPPED_CONFIG_PATH.is_file())
         policy = rp.load_review_policy(rp.SHIPPED_CONFIG_PATH)
         # Order 046-a: the tenth field is the exact bool
-        # post_llm_verification, default true (strict behavior).
+        # post_llm_verification; shipped default false since the binding
+        # owner direction under order 050-a (explicit true still opts
+        # into the strict corpus behavior).
         self.assertIsInstance(policy.post_llm_verification, bool)
-        self.assertTrue(policy.post_llm_verification)
+        self.assertFalse(policy.post_llm_verification)
         self.assertEqual(
             policy,
             rp.ReviewPolicy(
@@ -81,7 +84,7 @@ class ShippedFileTests(unittest.TestCase):
                 max_response_bytes=32768,
                 timeout_seconds=15.0,
                 reasoning_effort="low",
-                post_llm_verification=True,
+                post_llm_verification=False,
             ),
         )
         # Order 047-a: the appended instruction fields - omitted
@@ -96,7 +99,7 @@ class ShippedFileTests(unittest.TestCase):
         # compatible (order 047-a, requirement 2).
         self.assertEqual(
             rp.ReviewPolicy(
-                1024, 1, 240, 16384, 1536, 32768, 32768, 15.0, "low", True
+                1024, 1, 240, 16384, 1536, 32768, 32768, 15.0, "low", False
             ),
             policy,
         )
@@ -865,7 +868,9 @@ class ProtectionPolicyWiringTests(unittest.TestCase):
         self.assertEqual(ctx.exception.reason, "unknown section")
         self.assertEqual(
             ctx.exception.detail,
-            "only the review, gams, repair and protection tables are allowed",
+            # Order 050-a: the optional [coleslaw] sibling (parsed by its
+            # own loader) joins the documented allowed section names.
+            "only the review, gams, coleslaw, repair and protection tables are allowed",
         )
         self.assertNotIn("attacker-section", str(ctx.exception))
 
@@ -1514,5 +1519,437 @@ class GamsEntrypointWiringTests(unittest.TestCase):
         self.assertNotIn("api_key", kwargs)
         self.assertNotIn("fake-gams-key", str(kwargs))
         self.assertEqual(server_calls, [])
+
+class ColeslawSelectionTests(unittest.TestCase):
+    """Strict [coleslaw] selection parsing and enabled validation
+    (order 050-a, R3).
+
+    Disabled by default: older files without the section never consult
+    an aggregate index.  Enabled requires the GaMS reviewer to be
+    enabled and an explicit index file name, all with fixed
+    content-free refusals that never echo a value or credential.
+    """
+
+    @staticmethod
+    def _doc(
+        review: dict[str, object] | None = None,
+        gams: dict[str, object] | None = None,
+        coleslaw: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        document: dict[str, object] = {"review": review if review is not None else {}}
+        if gams is not None:
+            document["gams"] = gams
+        if coleslaw is not None:
+            document["coleslaw"] = coleslaw
+        return document
+
+    def test_absent_section_is_disabled_default(self) -> None:
+        self.assertEqual(
+            rp.parse_coleslaw_policy_document({"review": {}}),
+            rp.ColeslawPolicy(enabled=False, index_path=""),
+        )
+
+    def test_explicit_disabled_default_values(self) -> None:
+        self.assertEqual(
+            rp.parse_coleslaw_policy_document(
+                self._doc(coleslaw={"enabled": False, "index_path": ""})
+            ),
+            rp.ColeslawPolicy(enabled=False, index_path=""),
+        )
+
+    def test_valid_enabled_pair_accepts(self) -> None:
+        document = self._doc(
+            gams={
+                "enabled": True,
+                "base_url": "http://127.0.0.1:8642/v1",
+                "model": "gams-12b",
+            },
+            coleslaw={"enabled": True, "index_path": "/srv/coleslaw.db"},
+        )
+        coleslaw = rp.parse_coleslaw_policy_document(document)
+        gams = rp.parse_gams_policy_document(document)
+        self.assertEqual(
+            coleslaw, rp.ColeslawPolicy(enabled=True, index_path="/srv/coleslaw.db")
+        )
+        rp.validate_coleslaw_selection(coleslaw, gams)  # must not raise
+
+    def test_enabled_without_gams_refused_before_bind(self) -> None:
+        coleslaw = rp.parse_coleslaw_policy_document(
+            self._doc(coleslaw={"enabled": True, "index_path": "/srv/coleslaw.db"})
+        )
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_coleslaw_selection(coleslaw, rp.GamsPolicy())
+        self.assertEqual(ctx.exception.label, "missing gams")
+        self.assertIn("[gams]enabled = true", str(ctx.exception))
+        self.assertNotIn("/srv/coleslaw.db", str(ctx.exception))
+
+    def test_enabled_with_blank_index_path_refused(self) -> None:
+        coleslaw = rp.parse_coleslaw_policy_document(
+            self._doc(coleslaw={"enabled": True, "index_path": "   "})
+        )
+        gams = rp.GamsPolicy(
+            enabled=True, base_url="http://127.0.0.1:8642/v1", model="gams-12b"
+        )
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_coleslaw_selection(coleslaw, gams)
+        self.assertEqual(ctx.exception.label, "wrong type")
+        self.assertIn("index_path", str(ctx.exception))
+
+    def test_disabled_with_blank_index_path_is_inert(self) -> None:
+        coleslaw = rp.parse_coleslaw_policy_document(
+            self._doc(coleslaw={"enabled": False, "index_path": ""})
+        )
+        rp.validate_coleslaw_selection(coleslaw, rp.GamsPolicy())  # inert
+
+    def test_enabled_wrong_type_refused(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_coleslaw_policy_document(
+                self._doc(coleslaw={"enabled": 1, "index_path": "/srv/x.db"})
+            )
+        self.assertEqual(ctx.exception.label, "wrong type")
+        self.assertNotIn("1", str(ctx.exception.detail))
+
+    def test_index_path_wrong_type_refused(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_coleslaw_policy_document(
+                self._doc(coleslaw={"enabled": True, "index_path": 7})
+            )
+        self.assertEqual(ctx.exception.label, "wrong type")
+        self.assertNotIn("7", str(ctx.exception.detail))
+
+    def test_unknown_key_refused_without_echo(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_coleslaw_policy_document(
+                self._doc(coleslaw={"enabled": False, "attacker-key": "x"})
+            )
+        self.assertEqual(ctx.exception.label, "unknown key")
+        self.assertNotIn("attacker-key", str(ctx.exception))
+
+    def test_non_table_section_refused(self) -> None:
+        document = self._doc()
+        document["coleslaw"] = "enabled"  # type: ignore[assignment]
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_coleslaw_policy_document(document)
+        self.assertEqual(ctx.exception.label, "wrong type")
+
+    def test_shipped_file_stays_disabled_and_loads(self) -> None:
+        document = rp.load_config_document(rp.SHIPPED_CONFIG_PATH)
+        self.assertEqual(
+            rp.parse_coleslaw_policy_document(document),
+            rp.ColeslawPolicy(enabled=False, index_path=""),
+        )
+        # The SAME snapshot still feeds the other parsers unchanged.
+        rp.parse_gams_policy_document(document)
+        rp.parse_review_policy_document(document, include_instruction=False)
+
+    def test_same_snapshot_accepts_all_four_siblings(self) -> None:
+        document = self._doc(
+            gams={"enabled": False, "base_url": "", "model": ""},
+            coleslaw={"enabled": False, "index_path": ""},
+        )
+        rp.parse_review_policy_document(document, include_instruction=False)
+        rp.parse_gams_policy_document(document)
+        rp.parse_coleslaw_policy_document(document)
+        pp.parse_protection_policy_document(document)
+
+    def test_load_coleslaw_policy_from_file(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="coleslaw-policy-"))
+        try:
+            path = _write(
+                tmp,
+                "coleslaw.toml",
+                "[review]\n"
+                "[coleslaw]\n"
+                "enabled = true\n"
+                'index_path = "/srv/coleslaw.db"\n',
+            )
+            coleslaw = rp.load_coleslaw_policy(path)
+            self.assertEqual(
+                coleslaw, rp.ColeslawPolicy(enabled=True, index_path="/srv/coleslaw.db")
+            )
+        finally:
+            shutil.rmtree(tmp)
+
+
+class ColeslawEntrypointWiringTests(unittest.TestCase):
+    """Actual proxy.main() [coleslaw] wiring boundary (order 050-a,
+    R3/R5).
+
+    Enabled [coleslaw] opens the index ONCE and schema-validates it
+    before any bind (clear startup failure on an incompatible or
+    missing index, no fallback), requires the GaMS route, and passes
+    the one instance to the RepairEngine; disabled (including the
+    shipped file) never constructs an index.
+    """
+
+    def setUp(self) -> None:
+        configured = os.environ.get("CONCEPT_PANDOC", "").strip()
+        if not configured:
+            raise unittest.SkipTest("qualified CONCEPT_PANDOC not configured")
+        self.pandoc = configured
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.index = self.tmp / "idx.sqlite"
+        connection = sqlite3.connect(self.index)
+        connection.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE unigram (word TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE bigram (phrase TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE trigram (phrase TEXT PRIMARY KEY, count INTEGER NOT NULL);
+            CREATE TABLE middle (left_word TEXT, right_word TEXT, middle_word TEXT, count INTEGER,
+                PRIMARY KEY(left_word,right_word,middle_word));
+            """
+        )
+        connection.commit()
+        connection.close()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = {"CONCEPT_INDEX": str(self.index), "CONCEPT_PANDOC": self.pandoc}
+        env.update(extra)
+        return env
+
+    @staticmethod
+    def _construction_guard(records: list[object], name: str) -> Callable[..., object]:
+        def guard(*args: object, **kwargs: object) -> None:
+            records.append((args, kwargs))
+            raise AssertionError(f"{name} constructed under the wiring test")
+
+        return guard
+
+    def _valid_index_file(self) -> Path:
+        import coleslaw_index
+
+        path = self.tmp / "coleslaw-ok.db"
+        connection = sqlite3.connect(path)
+        connection.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "CREATE TABLE word_stats (form TEXT PRIMARY KEY, occurrences INTEGER,"
+            " documents INTEGER, groups INTEGER, upos TEXT, lemma TEXT, cng TEXT);"
+            "CREATE TABLE pair_stats (left_form TEXT, right_form TEXT,"
+            " occurrences INTEGER, documents INTEGER, left_lemma TEXT,"
+            " right_lemma TEXT, cng TEXT);"
+        )
+        connection.execute(
+            "INSERT INTO meta VALUES ('index_format', ?), ('schema_version', ?)",
+            (
+                coleslaw_index.COLESLAW_INDEX_FORMAT,
+                str(coleslaw_index.COLESLAW_SCHEMA_VERSION),
+            ),
+        )
+        connection.commit()
+        connection.close()
+        return path
+
+    def _gams_coleslaw_toml(
+        self, gams_enabled: bool = True, index_path: str = ""
+    ) -> Path:
+        return _write(
+            self.tmp,
+            "gams-coleslaw.toml",
+            "[review]\n"
+            f"[gams]\nenabled = {str(gams_enabled).lower()}\n"
+            'base_url = "http://127.0.0.1:8642/v1"\n'
+            'model = "gams-12b"\n'
+            f"[coleslaw]\nenabled = true\nindex_path = {index_path!r}\n",
+        )
+
+    def test_enabled_coleslaw_opens_index_before_bind_and_wires_engine(
+        self,
+    ) -> None:
+        import coleslaw_index
+        import gams_reviewer
+
+        real_index_cls = coleslaw_index.ColeslawIndex
+        gams_calls: list[object] = []
+
+        class _Recorder:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                gams_calls.append((args, kwargs))
+
+        index_path = self._valid_index_file()
+        config = self._gams_coleslaw_toml(index_path=str(index_path))
+        events: list[str] = []
+        engine_calls: list[object] = []
+        constructed: list[object] = []
+
+        def fake_coleslaw_index(path: Path) -> object:
+            events.append("index-open")
+            instance = object.__new__(real_index_cls)
+            constructed.append(instance)
+            return instance
+
+        with (
+            mock.patch.dict(os.environ, self._env(CONCEPT_CONFIG=str(config)), clear=True),
+            mock.patch.object(
+                coleslaw_index, "ColeslawIndex", side_effect=fake_coleslaw_index
+            ),
+            mock.patch.object(
+                gams_reviewer, "GamsReviewer", _Recorder
+            ),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard(engine_calls, "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard([], "ConceptProxy"),
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(events, ["index-open"])
+        self.assertEqual(len(gams_calls), 1)
+        self.assertEqual(len(engine_calls), 1)
+        _args, kwargs = engine_calls[0]  # type: ignore[misc]
+        # The one opened instance reaches the engine, on the GaMS
+        # route (gams_edge_trim true), before any server bind.
+        self.assertIs(kwargs["coleslaw"], constructed[0])
+        self.assertIs(kwargs["gams_edge_trim"], True)
+
+    def test_enabled_coleslaw_without_gams_refuses_prebind(self) -> None:
+        import gams_reviewer
+
+        index_path = self._valid_index_file()
+        config = self._gams_coleslaw_toml(gams_enabled=False, index_path=str(index_path))
+        with (
+            mock.patch.dict(os.environ, self._env(CONCEPT_CONFIG=str(config)), clear=True),
+            mock.patch.object(
+                gams_reviewer,
+                "GamsReviewer",
+                self._construction_guard([], "GamsReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard([], "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard([], "ConceptProxy"),
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            proxy.main()
+        message = str(ctx.exception)
+        self.assertIn("[gams]enabled = true", message)
+        self.assertNotIn(str(index_path), message)
+
+    def test_enabled_coleslaw_missing_index_refuses_prebind(self) -> None:
+        config = self._gams_coleslaw_toml(index_path=str(self.tmp / "absent.db"))
+        with (
+            mock.patch.dict(os.environ, self._env(CONCEPT_CONFIG=str(config)), clear=True),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard([], "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard([], "ConceptProxy"),
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            proxy.main()
+        self.assertIn("coleslaw index", str(ctx.exception))
+
+    def test_enabled_coleslaw_invalid_schema_refuses_prebind(self) -> None:
+        bad = self.tmp / "coleslaw-bad.db"
+        connection = sqlite3.connect(bad)
+        connection.execute("CREATE TABLE unrelated (x INTEGER)")
+        connection.commit()
+        connection.close()
+        config = self._gams_coleslaw_toml(index_path=str(bad))
+        with (
+            mock.patch.dict(os.environ, self._env(CONCEPT_CONFIG=str(config)), clear=True),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard([], "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard([], "ConceptProxy"),
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            proxy.main()
+        self.assertIn("coleslaw index", str(ctx.exception))
+
+    def test_disabled_coleslaw_never_constructs_index(self) -> None:
+        import coleslaw_index
+        import gams_reviewer
+
+        config = _write(
+            self.tmp,
+            "no-coleslaw.toml",
+            "[review]\n"
+            '[gams]\nenabled = true\nbase_url = "http://127.0.0.1:8642/v1"\n'
+            'model = "gams-12b"\n',
+        )
+        coleslaw_calls: list[object] = []
+        gams_calls: list[object] = []
+        with (
+            mock.patch.dict(os.environ, self._env(CONCEPT_CONFIG=str(config)), clear=True),
+            mock.patch.object(
+                coleslaw_index,
+                "ColeslawIndex",
+                side_effect=lambda path: coleslaw_calls.append(path) or object(),
+            ),
+            mock.patch.object(
+                gams_reviewer,
+                "GamsReviewer",
+                self._construction_guard(gams_calls, "GamsReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ResponsesReviewer",
+                self._construction_guard([], "ResponsesReviewer"),
+            ),
+            mock.patch.object(
+                proxy,
+                "RepairEngine",
+                self._construction_guard([], "RepairEngine"),
+            ),
+            mock.patch.object(
+                proxy,
+                "ConceptProxy",
+                self._construction_guard([], "ConceptProxy"),
+            ),
+            self.assertRaises(AssertionError),
+        ):
+            proxy.main()
+        self.assertEqual(coleslaw_calls, [])
+        self.assertEqual(len(gams_calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
