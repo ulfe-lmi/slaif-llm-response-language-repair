@@ -2247,6 +2247,7 @@ class DetailsComposedRollbackTests(_DetailsCase):
             *,
             post_llm_verification: bool = True,
             protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+            domain_recheck=None,
         ):
             result = real_validate(
                 original,
@@ -2255,6 +2256,7 @@ class DetailsComposedRollbackTests(_DetailsCase):
                 intervals,
                 post_llm_verification=post_llm_verification,
                 protection=protection,
+                domain_recheck=domain_recheck,
             )
             observations.append((original, tuple(records), result))
             return result
