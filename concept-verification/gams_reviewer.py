@@ -78,7 +78,9 @@ _GAMS_WORKER_PATH = Path(__file__).resolve().parent / "review_worker.py"
 # Fixed wire bounds (order 049-a, R2): the GaMS chat exchange is bounded
 # to 128 output tokens regardless of the configured (larger) reviewer
 # output cap, and the ``moznosti`` array carries at most four distinct
-# local alternatives excluding the original.
+# local alternatives excluding the original; on the enabled [coleslaw]
+# route (order 050-a, R4) those alternatives are the bounded attested
+# values carried on the target, and the array is empty otherwise.
 GAMS_MAX_OUTPUT_TOKENS = 128
 GAMS_MAX_ALTERNATIVES = 4
 
@@ -335,9 +337,11 @@ def build_gams_content(
     in that order (order 049-a, R2): bounded context, the exact target
     expression, bounded following context, and 0-4 DISTINCT nonblank
     local alternatives each different from the original ``izraz`` (the
-    current detector has no vetted suggestions, so the call default is
-    the empty array - alternatives are never invented here).  Each
-    alternative carries the normal replacement lexical bounds.
+    call default is the empty array - alternatives are never invented
+    here; on the enabled [coleslaw] route, order 050-a R4, the caller
+    passes the target's bounded attested alternatives and they are
+    serialized as-is).  Each alternative carries the normal
+    replacement lexical bounds.
     """
     if type(pred) is not str or type(izraz) is not str or type(za) is not str:
         raise ValueError("gams context fields must be strings")
@@ -544,7 +548,12 @@ class GamsReviewer:
         pred, za = trim_gams_context(
             target.before_target, target.after_target, limit, target.target
         )
-        content = build_gams_content(pred, target.target, za)
+        # Order 050-a, R4: the opt-in COLESLAW attested alternatives
+        # ride on the target (empty on every non-COLESLAW route, so
+        # the wire stays byte-identical without the index).
+        content = build_gams_content(
+            pred, target.target, za, target.suggestions
+        )
         if len(content) > policy.max_prompt_codepoints:
             raise ReviewerError(
                 "gams prompt exceeds bound", reason=REASON_PROMPT_OVERSIZE

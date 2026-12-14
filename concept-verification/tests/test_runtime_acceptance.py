@@ -70,6 +70,13 @@ from runtime_corpus import (  # noqa: E402
 _TWO_TARGET_POLICY = dataclasses.replace(
     review_policy.DEFAULT_POLICY, targets_per_call=2
 )
+# Owner direction under order 050-a: the shipped default of
+# post_llm_verification is false; this module's end-to-end fixtures
+# document the STRICT corpus semantics, so the engines pin explicit
+# true.
+_STRICT_POLICY = dataclasses.replace(
+    review_policy.DEFAULT_POLICY, post_llm_verification=True
+)
 from tests.test_composed_validation import (  # noqa: E402
     _CloseTrackingCorpus,
     _composed_db,
@@ -914,7 +921,7 @@ class EngineWordTests(_AcceptCaseBase):
         bigrams: Mapping[str, int],
         replacements: Mapping[str, str],
         text: str,
-        policy: review_policy.ReviewPolicy | None = None,
+        policy: review_policy.ReviewPolicy = _STRICT_POLICY,
     ) -> tuple[str, list[dict[str, object]], _SpecReviewer, _CloseTrackingCorpus]:
         db = self._db(unigrams, bigrams)
         before = _index_state(self.root, db)
@@ -1139,7 +1146,9 @@ class PhraseConsumerTests(_AcceptCaseBase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_STRICT_POLICY
+        )
         with (
             mock.patch.object(proxy, "detect", fake),
             mock.patch.object(proxy, "RuntimeCorpus", tracked),

@@ -83,7 +83,13 @@ from corpus import Corpus, Evidence  # noqa: E402
 # this module pin the EXPLICIT two-target policy (never the changed
 # default) so composed re-validation keeps its intended evidence.
 _TWO_TARGET_POLICY = dataclasses.replace(
-    review_policy.DEFAULT_POLICY, targets_per_call=2
+    review_policy.DEFAULT_POLICY, targets_per_call=2, post_llm_verification=True
+)
+# Owner direction under order 050-a: the shipped default of
+# post_llm_verification is false; this module's fixtures document the
+# STRICT corpus semantics, so the no-policy engines pin explicit true.
+_STRICT_POLICY = dataclasses.replace(
+    review_policy.DEFAULT_POLICY, post_llm_verification=True
 )
 
 COMPOSED_TEXT = "to wone je"
@@ -315,7 +321,9 @@ class ZeroSupportTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_STRICT_POLICY
+        )
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair(COMPOSED_TEXT)
@@ -379,7 +387,9 @@ class ZeroSupportTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_STRICT_POLICY
+        )
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair(COMPOSED_TEXT)
@@ -415,7 +425,9 @@ class ZeroSupportTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            db, reviewer, pandoc=_real_spec(), policy=_STRICT_POLICY
+        )
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair(COMPOSED_TEXT)
@@ -1013,7 +1025,9 @@ class LateComposedBudgetTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        engine = proxy.RepairEngine(healthy_db, reviewer, pandoc=_real_spec())
+        engine = proxy.RepairEngine(
+            healthy_db, reviewer, pandoc=_real_spec(), policy=_STRICT_POLICY
+        )
         with mock.patch.object(proxy, "RuntimeCorpus", tracked):
             engine.begin_request()
             repaired = engine.repair("to je je")

@@ -286,7 +286,8 @@ def validate_composed(
     final false dispositions (requirement 6), which is distinct from
     the ordinary rejection of one unsupported conflict group.
 
-    ``post_llm_verification`` (order 046-a, default true) propagates to
+    ``post_llm_verification`` (order 046-a; default false since the
+    binding owner direction under order 050-a) propagates to
     every revalidation: with true the current strict composed conflict
     rejection and late evidence-failure semantics are unchanged; with
     explicit false the composed stage skips ONLY the corpus linguistic

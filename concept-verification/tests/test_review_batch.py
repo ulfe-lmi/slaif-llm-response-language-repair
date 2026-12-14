@@ -88,7 +88,9 @@ TEXT = "To je presenetliv zapisano, to je presenetliv zapisano."
 # default is ONE target per review call): the fixtures below
 # intentionally exercise the multi-target-per-call batch behavior, so
 # they pin the explicit two-target policy instead of the default.
-TWO_TARGET_POLICY = replace(DEFAULT_POLICY, targets_per_call=2)
+TWO_TARGET_POLICY = replace(
+    DEFAULT_POLICY, targets_per_call=2, post_llm_verification=True
+)
 
 
 def _real_spec() -> PandocSpec:
@@ -983,6 +985,7 @@ class EngineBatchTests(unittest.TestCase):
             mode: str = "local-context",
             maximum: int = 4,
             policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+            coleslaw: object = None,
         ) -> list[Candidate]:
             start = text.index("presenetliv")
             return [Candidate(start, start + 10, "presenetliv", 1.0, {})]
@@ -1018,6 +1021,7 @@ class EngineBatchTests(unittest.TestCase):
             mode: str = "local-context",
             maximum: int = 4,
             policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+            coleslaw: object = None,
         ) -> list[Candidate]:
             # The frozen historical detector carries no protection policy
             # parameter; the runtime kwarg is accepted for signature

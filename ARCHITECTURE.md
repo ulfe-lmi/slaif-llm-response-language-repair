@@ -2,14 +2,14 @@
 
 | | |
 | --- | --- |
-| Revision | 2.10, 2026-12-13 — current runnable architecture |
-| Prior revision | 2.9, SHA-256 `1e45653db84d48344440fa569e1c5d8c1b44ceb8da27514a0f6916ee0fc68972` |
-| Authorized base | `a9ec6fda44ef056f6a49b07e90acea3a1a4042f1` |
+| Revision | 2.11, 2026-12-13 — current runnable architecture |
+| Prior revision | 2.10, SHA-256 `f22b46277a9117c19ea3358c947436966035003c17a2ef52c7a63df7757a530c` |
+| Authorized base | `22f84ec01b6939c3af280c8d1f9860e55a405f8a` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.10 adds the optional single-target GaMS Chat Completions reviewer: the same immutable startup TOML snapshot may carry a `[gams]` table (shipped default disabled) that, when enabled, routes every review batch to the operator-named HTTP(S) `/v1` Chat Completions endpoint INSTEAD of the built-in Qwen Responses reviewer — a complete route replacement with no fallback, redirect or retry. The selection is validated before bind from the same snapshot, and the credential is the optional `GAMS_API_KEY` environment value only (absent means no Authorization header). The compact one-target JSON framing carries no reviewer instruction text, the 240-code-point context cap and every exact original-span acceptance, budget and failure semantic are preserved; the built-in Qwen flow is unchanged. The contract is in §10; the revision record is §18.12.
+Revision 2.11 adds optional COLESLAW aggregate-evidence detection and, under the binding owner direction during order 050-a, turns the shipped `post_llm_verification` default off. The same immutable startup TOML snapshot may carry an optional `[coleslaw]` table (shipped default disabled; enabling it requires the enabled `[gams]` route and a nonblank `index_path`, all validated before bind): the validated read-only COLESLAW index is then opened ONCE before any bind and the detector consults it BEFORE ranking — eligible adjacent lowercase pairs joined by exactly one ASCII space with an explicitly proven open gap gain an agreement-phrase candidate at the fixed score 1.1 (above every legacy score, index support deciding its ranking), and eligible single-word candidates carry their attested close-spelling alternatives; every alternative set is bounded (0–4, distinct, nonblank, never the original, within the fixed replacement bounds) and the alternatives are carried NOWHERE except the GaMS route's `moznosti` array (empty on every other route, the Qwen wire stays byte-identical). One bounded indexed lookup per eligible unit, a fixed content-free label on any operational lookup failure, and the completed original on failure. Separately, the owner directly ordered the post-review verification off by default (recorded in the private owner amendment, binding for this round): the shipped `post_llm_verification` is now `false` — a reversible explicit operator default. With the default `false`, after EVERY structural guard, a structurally safe local proposal is accepted without corpus evidence under the fixed honest `accepted-llm-proposal` label; explicit `true` keeps the strict corpus-based linguistic approval at both stages unchanged, and NO guard or acceptance logic was changed. The contracts are in §9, §10 and §11; the revision record is §18.13.
 
 The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
@@ -624,6 +624,37 @@ mode and produces **suspicion, not verdicts**. It works in four stages:
    and is not a production ceiling; a safe non-positive maximum returns no
    targets.
 
+Optional COLESLAW aggregate evidence (order 050-a). When the enabled
+`[coleslaw]` selection is active, the validated read-only `ColeslawIndex`
+(§8 evidence boundaries: regular non-symlink file, exact versioned schema,
+read-only connections, bounded indexed lookups, no scans) is injected into
+the detector and consulted BEFORE ranking, with one bounded lookup per
+eligible unit and no other work. For each pair of CONSECUTIVE raw tokens
+whose source gap is exactly ONE ASCII space AND whose open gap is proven
+explicitly (a protection interval covering exactly that space is refused by
+the shared open-gap check, never inferred from the gap text), where both
+units are lowercase lexical units passing the shared maximal-original
+grapheme gate and the pair spans at most 128 original code points, an
+attested `phrase` result (0–4 whole "adj noun" alternative pairs, same noun,
+agreeing morphology, repeatedly attested, never the original) becomes ONE
+exact original-slice PHRASE candidate at the fixed `COLESLAW_PHRASE_SCORE`
+1.1 — fixed ABOVE every legacy score (UNAVAILABLE unigram 1.0, context
+phrase 0.45, word alarm 0.4) so index support, not legacy suspicion,
+decides its ranking; legacy scores are untouched. A single-word candidate
+strictly contained in a produced phrase span is dropped before ranking (the
+phrase keeps both words as ONE target); every remaining single-word
+candidate carries its attested `word` close-spelling alternatives (0–4,
+one edit, repeatedly attested, never the original) in its evidence. The
+alternatives are structurally re-bounded (distinct, nonblank, never the
+original, ≤128 code points, ≤8 words, at most 4, deterministic order) and
+are carried nowhere except the GaMS route's `moznosti` array (§10), empty
+on every other route. An operational lookup failure (SQLite/OS/index errors
+only; other exceptions propagate) fails closed with the fixed content-free
+`COLESLAW_LOOKUP_FAILED` label: the exact completed original, zero review
+calls. The default `None` index keeps every call byte-identical to the
+pre-050-a detector, and the selection, cap and non-overlap semantics above
+are unchanged.
+
 ## 10. Isolated Qwen review
 
 Up to **B sequential versioned, occurrence-addressed reviewer batches**
@@ -657,8 +688,10 @@ The policy is one **immutable per-instance** object of eleven operator
 `CONCEPT_CONFIG` (when set) or ONLY the shipped adjacent
 `repair-proxy.toml` — no historical or directory search, no hot reload.
 The tenth field (order 046-a) is the exact bool `post_llm_verification`
-(shipped and defaulted `true`): with `true` the strict corpus-based
-linguistic approval of §11/§12 is unchanged; with explicit `false` ONLY that
+(shipped and defaulted `false` since the binding owner direction under order
+050-a, a reversible explicit operator default): with explicit `true` the
+strict corpus-based linguistic approval of §11/§12 is unchanged; with the
+default `false` ONLY that
 post-review corpus linguistic approval is skipped, at both the individual and
 the composed stage, while every `[protection]`-enabled structural guard
 (all `true` by default, §7.1) stays mandatory — and the
@@ -710,12 +743,16 @@ the 8 replacement-word bound, the 8,192 code-point proposal JSON bound and
 the independent CPU acceptance are structural safety constraints outside
 this operator change.
 
-Optional GaMS route (order 049-a). The same immutable startup snapshot may carry the optional `[gams]` table — `enabled` (exact boolean, shipped `false`), `base_url` and `model` — and an older file without the table keeps the built-in Qwen Responses flow exactly. When enabled, startup additionally requires the explicit HTTP(S) base ending `/v1` (no userinfo, query or fragment), a nonblank model alias and `targets_per_call = 1`, validated EQUALLY before any bind with the same fixed content-free refusals; the instruction file is NOT read on this route (the framing never carries instruction text), and the credential is the optional `GAMS_API_KEY` environment value only — absent means no `Authorization` header, and the Qwen/profile/client keys are never read, inherited or forwarded. Every batch is one fresh isolated `POST <base_url>/chat/completions` exchange over the existing bounded exchange path (same anchored per-exchange deadline, no retry): the body carries `model`, one user message whose content is exactly the compact UTF-8 JSON of the single target (inner keys `pred`, `izraz`, `za`, `moznosti`, the last defaulting to an empty array), `temperature 0`, `stream false` and `max_tokens min(128, max_output_tokens)`. The context sides are the configured `context_codepoints` window capped at 240 code points on this route, cut on a conservative sentence boundary (terminal punctuation followed by a capitalized or quoted next word; abbreviation and decimal runs never split) and trimmed so the exact cut never splits a grapheme-joining sequence in the ACTUAL original (incomplete clusters trim inward, complete clusters are preserved). The strict completed envelope (one choice, `finish_reason stop`, assistant, no refusal or tools) must contain exactly `{"replacement": null|str}`: `null` or an identity string keeps the original; a distinct valid string is a proposal bound to the target id only and still passes every structural, exact-span, protection and lexical acceptance of §11/§12. Usage is read from the chat token fields when present, else unknown, independent of the main usage. Every failure preserves the completed original and stops later batches, exactly as the built-in route.
+Optional GaMS route (order 049-a). The same immutable startup snapshot may carry the optional `[gams]` table — `enabled` (exact boolean, shipped `false`), `base_url` and `model` — and an older file without the table keeps the built-in Qwen Responses flow exactly. When enabled, startup additionally requires the explicit HTTP(S) base ending `/v1` (no userinfo, query or fragment), a nonblank model alias and `targets_per_call = 1`, validated EQUALLY before any bind with the same fixed content-free refusals; the instruction file is NOT read on this route (the framing never carries instruction text), and the credential is the optional `GAMS_API_KEY` environment value only — absent means no `Authorization` header, and the Qwen/profile/client keys are never read, inherited or forwarded. Every batch is one fresh isolated `POST <base_url>/chat/completions` exchange over the existing bounded exchange path (same anchored per-exchange deadline, no retry): the body carries `model`, one user message whose content is exactly the compact UTF-8 JSON of the single target (inner keys `pred`, `izraz`, `za`, `moznosti`, the last defaulting to an empty array — on the enabled `[coleslaw]` route
+it carries the target's bounded attested alternatives, the ONLY place they
+are ever carried, order 050-a), `temperature 0`, `stream false` and `max_tokens min(128, max_output_tokens)`. The context sides are the configured `context_codepoints` window capped at 240 code points on this route, cut on a conservative sentence boundary (terminal punctuation followed by a capitalized or quoted next word; abbreviation and decimal runs never split) and trimmed so the exact cut never splits a grapheme-joining sequence in the ACTUAL original (incomplete clusters trim inward, complete clusters are preserved). The strict completed envelope (one choice, `finish_reason stop`, assistant, no refusal or tools) must contain exactly `{"replacement": null|str}`: `null` or an identity string keeps the original; a distinct valid string is a proposal bound to the target id only and still passes every structural, exact-span, protection and lexical acceptance of §11/§12. Usage is read from the chat token fields when present, else unknown, independent of the main usage. Every failure preserves the completed original and stops later batches, exactly as the built-in route.
 
 ## 11. Strict acceptance
 
-The runnable proxy applies **strict** acceptance in its default mode
-(`post_llm_verification = true`, the shipped value): a proposal is applied
+The runnable proxy applies **strict** acceptance when
+`post_llm_verification = true` (explicit opt-in; the shipped default has
+been `false` since the binding owner direction under order 050-a): a
+proposal is applied
 only when it targets a CPU-selected original span, is a valid local proposal
 with an exact original slice and non-protected bounds, carries **appropriate
 independent CPU evidence** and no detected contextual or semantic
@@ -734,10 +771,12 @@ forbidden newlines/control characters/markup, grapheme-unsafe replacements,
 nonlexical or oversize spans, and scope expansion are rejected.
 `LLM_CONFIRMED_REPAIR` without sufficient independent evidence is not applied.
 
-**Owner-authorized linguistic opt-out (order 046-a).** The corpus
-linguistic-evidence requirement above is the DEFAULT behavior; the exact-bool
-`[review]` field `post_llm_verification` (shipped `true`) selects it. With
-explicit `false`, the SAME acceptance function first runs EVERY structural
+**Owner-authorized linguistic opt-out (order 046-a; shipped default `false`
+since the binding owner direction under order 050-a).** The corpus
+linguistic-evidence requirement above is the behavior selected by the
+exact-bool `[review]` field `post_llm_verification` (shipped `false`;
+explicit `true` restores the strict approval unchanged). With the default
+`false`, the SAME acceptance function first runs EVERY structural
 guard of this section — exact original span and whole-token mapping, stale
 bounds and neighbors, protection, barriers, keep/wider/identity,
 control/newline/grapheme/markup, the 1–4-word and 80-word-character size
@@ -808,10 +847,11 @@ optional pass falls back to the completed original only on a technical or
 budget failure, or an unprovable composed validation mapping (rebased span out
 of range, exact original slice mismatch, or no actual token at the rebased
 span).
-The SAME default-true switch (order 046-a) propagates to every composed
-revalidation: with the default `true`, the existing composed conflict
-rejection and late evidence-failure semantics are unchanged; with explicit
-`false`, a group member can no longer lose corpus linguistic support, so a
+The SAME exact-bool switch (order 046-a; shipped default `false` since the
+binding owner direction under order 050-a) propagates to every composed
+revalidation: with explicit `true`, the existing composed conflict
+rejection and late evidence-failure semantics are unchanged; with the
+default `false`, a group member can no longer lose corpus linguistic support, so a
 structurally valid conflict group survives even without replacement corpus
 rows. ALL mapping, rebasing, stale-neighbor, barrier, protection and
 whole-token proofs, and the combined exact-patch validation, stay mandatory
@@ -1196,3 +1236,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Optional `[gams]` selection in the same immutable TOML snapshot, pre-bind validation, the GaMS-only single-target compact-JSON Chat Completions route (no instruction text read or sent, no fallback/redirect/retry, isolated `GAMS_API_KEY` credential), the 240-code-point context cap with sentence-boundary and grapheme-safe original-window edge trimming, and the §10/§14 notes above. |
 | Preserved | Built-in Qwen Responses flow as default; all-true protection defaults; historical revision records 18.1–18.11, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
 | Projections and evidence | A-CONFIG-01/map/manifest and exact byte measurements synchronized; focused real-wire, context-edge and entrypoint checks are actual and source-bound, final CI recorded independently. No future pass claim. |
+
+### 18.13 Current revision (2.11, 2026-12-13)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `22f84ec01b6939c3af280c8d1f9860e55a405f8a` |
+| Prior architecture | 2.10, SHA-256 `f22b46277a9117c19ea3358c947436966035003c17a2ef52c7a63df7757a530c` |
+| Authority and class | Owner: optional COLESLAW aggregate-evidence detection (legal agreement spans + attested GaMS alternatives, opt-in); D0, order 050-a. Plus the binding owner direction during implementation (private owner amendment, recorded here): the shipped `post_llm_verification` default is `false` — a reversible explicit operator default, no deployment. |
+| Bounded change | Optional `[coleslaw]` selection in the same immutable TOML snapshot (requires enabled `[gams]` + nonblank `index_path`, pre-bind validation), the read-only schema-validated COLESLAW index opened ONCE before bind, the pre-ranking detector pass (agreement-phrase candidate at fixed 1.1 above every legacy score, close-spelling word alternatives, one bounded lookup per eligible unit, explicit open-gap proof, fixed content-free fail-closed label), the alternatives carried ONLY in the GaMS `moznosti` array (§10), the §9/§10 contract notes, and the shipped `post_llm_verification` default flipped to `false` (§10/§11; explicit `true` unchanged, no guard or acceptance logic changed). |
+| Preserved | Built-in Qwen Responses flow and its byte-identical wire; the no-index detector call shape and all legacy scores; all-true protection defaults; explicit-true strict corpus approval at both stages; historical revision records 18.1–18.12, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
+| Projections and evidence | A-CONFIG-01/map/manifest/GFI and exact byte measurements synchronized against the same accepted 2.10 base; focused real-chain detection, wire, integration and entrypoint checks are actual and source-bound, final CI recorded independently. No future pass claim. |

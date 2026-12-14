@@ -34,7 +34,7 @@ jobs:
         run: python3.12 -B -m unittest discover -s oap/tests -v
 
       - name: Candidate governance review bound to order 047-a
-        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/049-a-gams-reviewer.md --order-sha256 987ef1346ddf2876763cf77006531961e11fa83fe27aee1aea6a4a6626e4d3ed --accepted-ref a9ec6fda44ef056f6a49b07e90acea3a1a4042f1 --order-id 049-a
+        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/050-a-coleslaw-detector.md --order-sha256 d593bfb4dc2636a1b062f0e4bde10d6ebbbad45072e6a8d63353bd2011f3a0cc --accepted-ref 22f84ec01b6939c3af280c8d1f9860e55a405f8a --order-id 050-a
 
       - name: Assert protected scientific surfaces are unchanged
         run: git diff --exit-code 4507cc78e333c0e48226b64266121171b7b8cea8 -- PLAN.md CRITICAL.md oap/bootstrap-sources.lock.json docs/bootstrap

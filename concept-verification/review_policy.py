@@ -19,11 +19,14 @@ exact-span/proposal/CPU-acceptance safety constraints or the analysis
 eligibility gate.
 
 The ``post_llm_verification`` switch (order 046-a) is an exact bool,
-default true: with true the current strict corpus-based linguistic
-approval is unchanged; with explicit false ONLY the post-review corpus
-linguistic approval is skipped, at both the individual and the composed
-stage, so a structurally safe local proposal is accepted without corpus
-evidence under the fixed honest ``accepted-llm-proposal`` label.  Every
+default false since the binding owner direction under order 050-a
+(reversible explicit operator default - the owner directly ordered the
+post-review verification off by default): with explicit true the strict
+corpus-based linguistic approval runs unchanged; with the default false
+ONLY the post-review corpus linguistic approval is skipped, at both the
+individual and the composed stage, so a structurally safe local proposal
+is accepted without corpus evidence under the fixed honest
+``accepted-llm-proposal`` label.  Every
 structural guard (exact original span, whole-token mapping, stale
 neighbors, protected content, barriers, keep/wider/identity,
 control/newline/grapheme/markup, lexical-unit shape and size) stays
@@ -55,6 +58,19 @@ review policy's ``targets_per_call`` must be exactly 1; the credential
 is the optional ``GAMS_API_KEY`` environment value only - never the
 Qwen/profile/client key - and no reviewer instruction text is used.
 Every refusal stays a fixed content-free label.
+
+The optional ``[coleslaw]`` table (order 050-a) selects the optional
+offline COLESLAW aggregate-evidence index: ``enabled`` (exact bool,
+default false) and ``index_path`` (default empty).  Older files without
+the section stay disabled and never consult an aggregate index.  When
+enabled, the GaMS reviewer must be enabled as well (the index only
+feeds the opt-in GaMS route: detection suspicion plus attested
+alternatives for the ``moznosti`` array) and ``index_path`` must name
+an explicit index file; the index is opened and schema-validated before
+any bind with a clear startup failure on an incompatible or missing
+file.  The statistics never change an answer by themselves: every
+detection, acceptance and protection gate stays in force.  Every
+refusal stays a fixed content-free label.
 
 Failures are :class:`ReviewPolicyError` with fixed content-free diagnostic
 labels: they name the offending section/key and the expected constraint,
@@ -90,8 +106,12 @@ GAMS_SECTION = "gams"
 #: Sibling config sections owned by protection_policy (order 048-a):
 #: ``[repair] enabled`` and the 24 ``[protection]`` switches.  The
 #: review parser accepts (but never reads) them so the SAME selected
-#: file carries both policies; any other section still refuses startup.
-FOREIGN_SECTIONS: frozenset[str] = frozenset({"repair", "protection", GAMS_SECTION})
+#: file carries both policies; the optional ``[gams]`` (order 049-a)
+#: and ``[coleslaw]`` (order 050-a) sections are parsed by their own
+#: strict parsers; any other section still refuses startup.
+FOREIGN_SECTIONS: frozenset[str] = frozenset(
+    {"repair", "protection", GAMS_SECTION, "coleslaw"}
+)
 
 GAMS_API_KEY_ENV = "GAMS_API_KEY"
 GAMS_ENABLED_FIELD = "enabled"
@@ -103,6 +123,15 @@ GAMS_KNOWN_FIELDS: frozenset[str] = frozenset(
 DEFAULT_GAMS_ENABLED = False
 DEFAULT_GAMS_BASE_URL = ""
 DEFAULT_GAMS_MODEL = ""
+
+COLESLAW_SECTION = "coleslaw"
+COLESLAW_ENABLED_FIELD = "enabled"
+COLESLAW_INDEX_PATH_FIELD = "index_path"
+COLESLAW_KNOWN_FIELDS: frozenset[str] = frozenset(
+    {COLESLAW_ENABLED_FIELD, COLESLAW_INDEX_PATH_FIELD}
+)
+DEFAULT_COLESLAW_ENABLED = False
+DEFAULT_COLESLAW_INDEX_PATH = ""
 
 #: Closed vocabulary of the exact ``[review]`` fields (order 040-a, R4).
 INT_FIELDS: tuple[str, ...] = (
@@ -160,7 +189,10 @@ DEFAULT_MAX_REQUEST_BYTES = 32_768
 DEFAULT_MAX_RESPONSE_BYTES = 32_768
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_REASONING_EFFORT = "low"
-DEFAULT_POST_LLM_VERIFICATION = True
+# Owner direction under order 050-a (binding, D0): the shipped default
+# is explicit false; operators opt back into strict corpus verification
+# with explicit true.  No guard or acceptance logic changed.
+DEFAULT_POST_LLM_VERIFICATION = False
 
 
 #: Bounded strict instruction-file load (order 047-a); the fixed
@@ -273,11 +305,13 @@ class ReviewPolicy:
     exact ints (bool rejected); ``timeout_seconds`` is a finite positive
     int/float stored as float.  ``reasoning_effort`` is one of the explicit
     standard names and is the reviewer-only wire default.
-    ``post_llm_verification`` (order 046-a) is an exact bool defaulting to
-    true; explicit false skips ONLY the post-review corpus linguistic
-    approval at both acceptance stages, keeping every structural guard,
-    the pinned Pandoc mapping and the exact original-span proof mandatory,
-    and is never sent upstream.  ``prompt_file`` (order 047-a) is the
+    ``post_llm_verification`` (order 046-a; default false since the
+    binding owner direction under order 050-a) is an exact bool;
+    explicit true runs the strict corpus linguistic approval at both
+    acceptance stages, and the default false skips ONLY that approval,
+    keeping every structural guard, the pinned Pandoc mapping and the
+    exact original-span proof mandatory; the flag is never sent
+    upstream.  ``prompt_file`` (order 047-a) is the
     operator's nonempty instruction-file path, or None for the shipped
     adjacent default; ``prompt_text`` is the immutable per-instance
     snapshot of the selected instruction, loaded once at startup with
@@ -441,7 +475,7 @@ def parse_review_policy_document(
             # section name is never echoed; only the allowed names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, repair and protection tables are allowed",
+                "only the review, gams, coleslaw, repair and protection tables are allowed",
             )
     review = document.get(REVIEW_SECTION)
     if review is None:
@@ -759,4 +793,118 @@ def validate_gams_selection(gams: GamsPolicy, policy: ReviewPolicy) -> None:
         raise _fail(
             "invalid bound",
             f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} requires [review]targets_per_call = 1",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Optional COLESLAW aggregate-evidence index selection (order 050-a)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ColeslawPolicy:
+    """Optional COLESLAW aggregate-evidence index selection (order 050-a).
+
+    ``enabled`` is an exact bool defaulting to false (older files without
+    the ``[coleslaw]`` section stay disabled and never consult an
+    aggregate index); ``index_path`` defaults to the empty string.  When
+    enabled, :func:`validate_coleslaw_selection` enforces the GaMS
+    dependency and an explicit index file name; the file itself is
+    opened and schema-validated by the normal entry point before any
+    bind (clear startup failure on an incompatible or missing index).
+    The index only adds detection suspicion and attested alternatives
+    for the opt-in GaMS ``moznosti`` array; it never changes an answer
+    by itself and no credential is involved.
+    """
+
+    enabled: bool = DEFAULT_COLESLAW_ENABLED
+    index_path: str = DEFAULT_COLESLAW_INDEX_PATH
+
+
+def parse_coleslaw_policy_document(document: Any) -> ColeslawPolicy:
+    """Strictly parse the optional ``[coleslaw]`` table (order 050-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    two documented keys only: ``enabled`` is an exact bool and
+    ``index_path`` is an exact string (blank allowed while disabled;
+    the enabled content rules are enforced by
+    :func:`validate_coleslaw_selection`).  Unknown keys, a non-table
+    section and wrong types refuse startup with fixed content-free
+    labels, never echoing a value or credential.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    coleslaw = document.get(COLESLAW_SECTION)
+    if coleslaw is None:
+        return ColeslawPolicy()
+    if not isinstance(coleslaw, dict):
+        raise _fail("wrong type", f"[{COLESLAW_SECTION}] must be a table")
+    for key in coleslaw:
+        if key not in COLESLAW_KNOWN_FIELDS:
+            # Fixed content-free detail: the unknown key name is never
+            # echoed; only the fixed [coleslaw] table name is.
+            raise _fail(
+                "unknown key",
+                f"[{COLESLAW_SECTION}] accepts only the documented coleslaw keys",
+            )
+    enabled = DEFAULT_COLESLAW_ENABLED
+    index_path = DEFAULT_COLESLAW_INDEX_PATH
+    if COLESLAW_ENABLED_FIELD in coleslaw:
+        enabled = _validate_bool(
+            COLESLAW_SECTION, COLESLAW_ENABLED_FIELD, coleslaw[COLESLAW_ENABLED_FIELD]
+        )
+    if COLESLAW_INDEX_PATH_FIELD in coleslaw:
+        if type(coleslaw[COLESLAW_INDEX_PATH_FIELD]) is not str:
+            raise _fail(
+                "wrong type",
+                f"[{COLESLAW_SECTION}]{COLESLAW_INDEX_PATH_FIELD} must be a string",
+            )
+        index_path = coleslaw[COLESLAW_INDEX_PATH_FIELD]
+    return ColeslawPolicy(enabled=enabled, index_path=index_path)
+
+
+def load_coleslaw_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> ColeslawPolicy:
+    """Load the optional COLESLAW selection from the SAME selected file
+    snapshot as the review, protection and GaMS parsers (order 050-a,
+    R3): ``document`` carries the one decoded table; discovery is
+    identical to the review policy (explicit path, ``CONCEPT_CONFIG``,
+    shipped adjacent file).  Missing file/section is the disabled
+    default; malformed content refuses with a fixed content-free label
+    before any listener/model/corpus work.
+    """
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_coleslaw_policy_document(document)
+
+
+def validate_coleslaw_selection(
+    coleslaw: ColeslawPolicy, gams: GamsPolicy
+) -> None:
+    """Enforce the enabled-COLESLAW content rules (order 050-a, R3).
+
+    Called before any bind at the normal entry point.  While disabled
+    the index_path value is inert.  Enabled requires: the GaMS reviewer
+    to be enabled (the index only feeds the opt-in GaMS route -
+    detection suspicion and attested ``moznosti`` alternatives - and
+    never the built-in Qwen flow), and an explicit nonblank
+    ``index_path`` naming the offline-built versioned aggregate index.
+    The file itself is opened and schema-validated by the caller
+    before bind.  Fixed content-free refusal; no fallback exists.
+    """
+    if not coleslaw.enabled:
+        return
+    if not gams.enabled:
+        raise _fail(
+            "missing gams",
+            f"[{COLESLAW_SECTION}]{COLESLAW_ENABLED_FIELD} requires "
+            f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} = true",
+        )
+    if not coleslaw.index_path.strip():
+        raise _fail(
+            "wrong type",
+            f"[{COLESLAW_SECTION}]{COLESLAW_INDEX_PATH_FIELD} must name an explicit index file",
         )

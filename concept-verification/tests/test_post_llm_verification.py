@@ -1,7 +1,11 @@
 """EXPERIMENTAL / CONCEPT VERIFICATION / NOT PRODUCTION CODE.
 
 Order 046-a acceptance coverage for the configurable post-LLM linguistic
-verification option (exact-bool ``post_llm_verification``, default true).
+verification option (exact-bool ``post_llm_verification``).  The owner
+direction 050-a sets the default to FALSE ("po defaultu MORA biti
+izklopljeno") while an explicit true retains the identical strict
+behavior in both stages - the exact-bool config stage and the runtime
+corpus-verification stage - and all structural defaults stay enabled.
 
 Native real boundaries under test: the real review-policy loader and its
 shipped adjacent TOML, the actual ``proxy.main()`` constructor/pre-bind
@@ -37,10 +41,8 @@ import proxy  # noqa: E402
 import repair_details as rd  # noqa: E402
 import review_policy as rp  # noqa: E402
 from batch_review import (  # noqa: E402
-    BatchProposal,
     BatchResult,
     BatchTarget,
-    BatchUsage,
     build_request_body,
 )
 from composed_validation import (  # noqa: E402
@@ -50,7 +52,7 @@ from composed_validation import (  # noqa: E402
 )
 from detector import Candidate  # noqa: E402
 from protected import Interval  # noqa: E402
-from qwen_client import Proposal  # noqa: E402
+from qwen_client import Proposal, ResponsesReviewer  # noqa: E402
 from repair import Acceptance  # noqa: E402
 from runtime_acceptance import (  # noqa: E402
     ACCEPTED_LLM_PROPOSAL,
@@ -58,9 +60,9 @@ from runtime_acceptance import (  # noqa: E402
 )
 from runtime_corpus import RuntimeCorpus  # noqa: E402
 from tests.test_composed_validation import (  # noqa: E402
-    _SpecReviewer,
     _composed_db,
     _index_state,
+    _SpecReviewer,
 )
 from tests.test_responses_contract import (  # noqa: E402
     _Harness,
@@ -76,8 +78,8 @@ from tests.test_review_batch import (  # noqa: E402
     _tc_baseline,
 )
 from tests.test_runtime_acceptance import (  # noqa: E402
-    _QueryCountCorpus,
     _answer_text,
+    _QueryCountCorpus,
     _sse_completed_text,
 )
 
@@ -91,7 +93,7 @@ from corpus import Evidence  # noqa: E402
 DETECT_ONLY_UNIGRAMS = {"to": 100, "je": 100, "wone": 2}
 DETECT_ONLY_BIGRAMS = {"to wone": 10, "wone je": 10, "wone wone": 10}
 
-# The paired strict-support rows (prove the default-true path is the
+# The paired strict-support rows (prove the explicit-true path is the
 # identical strict behavior, not a loosened one).
 STRICT_UNIGRAMS = {"to": 100, "je": 100, "wone": 2, "one": 50}
 STRICT_BIGRAMS = {"to one": 20, "to wone": 10, "one je": 20}
@@ -105,7 +107,7 @@ class _PhaseSpyCorpus(RuntimeCorpus):
     def __init__(self, path: str | Path, events: list[str]) -> None:
         super().__init__(path)
         self.events = events
-        self.calls: list[tuple[str, ...]] = []
+        self.calls: list[tuple[object, ...]] = []
 
     def unigram(self, word: str) -> Evidence:
         self.calls.append(("unigram", word))
@@ -157,21 +159,23 @@ class PolicyFieldTests(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         return path
 
-    def test_shipped_file_carries_explicit_true(self) -> None:
+    def test_shipped_file_carries_explicit_false(self) -> None:
         self.assertTrue(rp.SHIPPED_CONFIG_PATH.is_file())
         policy = rp.load_review_policy(rp.SHIPPED_CONFIG_PATH)
-        self.assertIs(policy.post_llm_verification, True)
-        # The shipped file carries exactly the ten fields and the nine
-        # pre-046 defaults are all unchanged.
+        # Owner direction 050-a: the switch is shipped explicitly
+        # disabled (reversible operator default).
+        self.assertIs(policy.post_llm_verification, False)
+        # The shipped file carries exactly the ten fields and the other
+        # structural defaults are all unchanged.
         self.assertEqual(policy, rp.DEFAULT_POLICY)
 
-    def test_default_policy_true(self) -> None:
-        self.assertIs(rp.DEFAULT_POLICY.post_llm_verification, True)
-        self.assertIs(rp.DEFAULT_POST_LLM_VERIFICATION, True)
+    def test_default_policy_false(self) -> None:
+        self.assertIs(rp.DEFAULT_POLICY.post_llm_verification, False)
+        self.assertIs(rp.DEFAULT_POST_LLM_VERIFICATION, False)
 
-    def test_omitted_field_is_true(self) -> None:
+    def test_omitted_field_is_false(self) -> None:
         policy = rp.load_review_policy(self._write("[review]\n"))
-        self.assertIs(policy.post_llm_verification, True)
+        self.assertIs(policy.post_llm_verification, False)
 
     def test_explicit_false_honored(self) -> None:
         policy = rp.load_review_policy(
@@ -182,6 +186,9 @@ class PolicyFieldTests(unittest.TestCase):
         self.assertEqual(policy, _false_policy())
 
     def test_explicit_true_honored(self) -> None:
+        # Config stage of "explicit true retains strict behavior in
+        # both stages": the exact-bool true is honored over the new
+        # false default.
         policy = rp.load_review_policy(
             self._write("[review]\npost_llm_verification = true\n")
         )
@@ -221,7 +228,7 @@ class PolicyFieldTests(unittest.TestCase):
         policy = rp.ReviewPolicy(
             1024, 20, 240, 16384, 1536, 32768, 32768, 15.0, "low"
         )
-        self.assertIs(policy.post_llm_verification, True)
+        self.assertIs(policy.post_llm_verification, False)
 
     def test_immutable_per_instance_and_restart_reloads(self) -> None:
         true_file = self._write(
@@ -365,10 +372,10 @@ class PreBindStartupTests(unittest.TestCase):
                     Callable[[dict[str, object]], None] | None
                 ) = None,
                 *,
-                header_timeout: float = proxy.MAIN_HEADER_TIMEOUT_SECONDS,
-                client_timeout: float = proxy.CLIENT_REQUEST_TIMEOUT_SECONDS,
-                delivery_timeout: float = proxy.CLIENT_DELIVERY_TIMEOUT_SECONDS,
-                setup_timeout: float = proxy.MAIN_SETUP_TIMEOUT_SECONDS,
+                header_timeout: float = proxy.MAIN_HEADER_TIMEOUT_SECONDS,  # type: ignore[attr-defined]
+                client_timeout: float = proxy.CLIENT_REQUEST_TIMEOUT_SECONDS,  # type: ignore[attr-defined]
+                delivery_timeout: float = proxy.CLIENT_DELIVERY_TIMEOUT_SECONDS,  # type: ignore[attr-defined]
+                setup_timeout: float = proxy.MAIN_SETUP_TIMEOUT_SECONDS,  # type: ignore[attr-defined]
                 passthrough_mode: bool = False,
             ) -> None:
                 super().__init__(
@@ -405,7 +412,12 @@ class PreBindStartupTests(unittest.TestCase):
         # fields at their shipped defaults (targets_per_call is 1 per
         # owner steering 2026-11-30).
         self.assertIs(engine.policy.post_llm_verification, False)
-        self.assertIs(reviewer.policy, engine.policy)
+        # reviewer is typed as the minimal Reviewer protocol; the
+        # constructed concrete ResponsesReviewer carries the shared
+        # policy object.
+        self.assertIs(
+            cast(ResponsesReviewer, reviewer).policy, engine.policy
+        )
         self.assertEqual(engine.policy.targets_per_call, 1)
         self.assertEqual(engine.policy.timeout_seconds, 15.0)
 
@@ -470,7 +482,7 @@ class PairedAcceptTests(unittest.TestCase):
     ) -> None:
         db = self._db(DETECT_ONLY_UNIGRAMS, DETECT_ONLY_BIGRAMS)
         text = "to wone je"
-        # Strict (default true): the replacement word has no EXACT
+        # Strict (explicit true): the replacement word has no EXACT
         # positive unigram row - declined before any context route.
         strict, strict_corpus = self._decide(
             db, text, 3, 7, "one",
@@ -531,8 +543,9 @@ class PairedAcceptTests(unittest.TestCase):
         self.assertEqual(false_corpus.ngram_calls, [])
 
     def test_strict_support_still_accepts_with_evidence_label(self) -> None:
-        # Default-true behavior is the identical strict path: supported
-        # context still accepts, under the independent-evidence label.
+        # Explicit-true behavior is the identical strict path:
+        # supported context still accepts, under the independent-evidence
+        # label.
         db = self._db(STRICT_UNIGRAMS, STRICT_BIGRAMS, name="strict.sqlite")
         verdict, corpus = self._decide(
             db, "to wone je", 3, 7, "one",
@@ -781,10 +794,12 @@ class EnginePairedTests(unittest.TestCase):
         text: str,
         replacements: Mapping[str, str],
         *,
-        post_llm_verification: bool,
+        post_llm_verification: bool | None,
         db_name: str,
         targets_per_call: int | None = None,
     ) -> tuple[str, list[dict[str, object]], list[str]]:
+        # post_llm_verification=None runs the UNMODIFIED DEFAULT_POLICY
+        # (owner direction 050-a: the default is the false mode itself).
         db = _composed_db(self.root, unigrams, bigrams, name=db_name)
         before = _index_state(self.root, db)
         events: list[str] = []
@@ -795,9 +810,13 @@ class EnginePairedTests(unittest.TestCase):
             captured.append(corpus)
             return corpus
 
-        policy = replace(
-            rp.DEFAULT_POLICY,
-            post_llm_verification=post_llm_verification,
+        policy = (
+            rp.DEFAULT_POLICY
+            if post_llm_verification is None
+            else replace(
+                rp.DEFAULT_POLICY,
+                post_llm_verification=post_llm_verification,
+            )
         )
         if targets_per_call is not None:
             policy = replace(policy, targets_per_call=targets_per_call)
@@ -858,6 +877,42 @@ class EnginePairedTests(unittest.TestCase):
         for event in events:
             self.assertNotIn(":one", event)
 
+    def test_default_policy_engine_accepts_without_post_review_corpus_queries(
+        self,
+    ) -> None:
+        # Runtime stage of the new default: the UNMODIFIED DEFAULT_POLICY
+        # (false by owner direction 050-a) accepts the structurally safe
+        # proposal with ZERO post-review corpus queries - the default IS
+        # the false mode, not a third behavior.
+        self.assertIs(rp.DEFAULT_POLICY.post_llm_verification, False)
+        repaired, details, events = self._run(
+            DETECT_ONLY_UNIGRAMS,
+            DETECT_ONLY_BIGRAMS,
+            "to wone je",
+            {"wone": "one"},
+            post_llm_verification=None,
+            db_name="engine-default.sqlite",
+        )
+        self.assertEqual(repaired, "to one je")
+        [detail] = details
+        self.assertEqual(detail["replacements"], ["one"])
+        acceptance = detail["acceptance"]
+        if not isinstance(acceptance, list) or len(acceptance) != 1:
+            self.fail("expected one acceptance record")
+        item = acceptance[0]
+        if not isinstance(item, dict):
+            self.fail("acceptance record is not a mapping")
+        self.assertEqual(
+            item,
+            {
+                "accepted": True,
+                "reason": ACCEPTED_LLM_PROPOSAL,
+                "replacement": "one",
+            },
+        )
+        _pre_review, post_review = self._phase_split(events)
+        self.assertEqual(post_review, [])
+
     def test_true_engine_still_strict_with_same_corpus(self) -> None:
         repaired, details, events = self._run(
             DETECT_ONLY_UNIGRAMS,
@@ -885,7 +940,7 @@ class EnginePairedTests(unittest.TestCase):
             },
         )
         pre_review, post_review = self._phase_split(events)
-        # The strict default-true mode still performs post-review
+        # The strict explicit-true mode still performs post-review
         # corpus queries (the same paired corpus).
         self.assertGreaterEqual(len(pre_review), 1)
         self.assertGreaterEqual(len(post_review), 1)
@@ -929,8 +984,9 @@ class HttpPairedTests(unittest.TestCase):
     """R5: real proxy HTTP entry point -> real engine -> real
     ResponsesReviewer over owned loopback-0 -> real read-only corpus
     and qualified Pandoc; only the main/review HTTP endpoints are
-    synthetic.  Paired strict (default true) vs false with exact
-    original/delivered/edit coordinates and metadata preservation."""
+    synthetic.  Paired strict (explicit true) vs false (the 050-a
+    default) with exact original/delivered/edit coordinates and
+    metadata preservation."""
 
     def setUp(self) -> None:
         configured = os.environ.get("CONCEPT_PANDOC", "").strip()
@@ -954,12 +1010,18 @@ class HttpPairedTests(unittest.TestCase):
         self,
         db: Path,
         *,
-        post_llm_verification: bool = True,
+        post_llm_verification: bool | None = True,
         targets_per_call: int | None = None,
     ) -> _Harness:
-        policy = replace(
-            rp.DEFAULT_POLICY,
-            post_llm_verification=post_llm_verification,
+        # post_llm_verification=None runs the UNMODIFIED DEFAULT_POLICY
+        # (owner direction 050-a: the default is the false mode itself).
+        policy = (
+            rp.DEFAULT_POLICY
+            if post_llm_verification is None
+            else replace(
+                rp.DEFAULT_POLICY,
+                post_llm_verification=post_llm_verification,
+            )
         )
         if targets_per_call is not None:
             policy = replace(policy, targets_per_call=targets_per_call)
@@ -1020,17 +1082,42 @@ class HttpPairedTests(unittest.TestCase):
         )
         self.assertEqual(len(_FakeUpstream.recorded), 1)
 
-    def test_json_true_default_still_strict_same_corpus(self) -> None:
+    def test_json_default_policy_accepts_edit_with_exact_metadata(self) -> None:
+        # Runtime stage of the new default: the UNMODIFIED DEFAULT_POLICY
+        # (false by owner direction 050-a) accepts the structurally safe
+        # proposal end to end, with the exact applied-edit metadata.
+        self.assertIs(rp.DEFAULT_POLICY.post_llm_verification, False)
         db = self._db(
-            DETECT_ONLY_UNIGRAMS, DETECT_ONLY_BIGRAMS, name="strict-http.sqlite"
+            DETECT_ONLY_UNIGRAMS, DETECT_ONLY_BIGRAMS, name="default-http.sqlite"
         )
-        harness = self._harness(db)
+        harness = self._harness(db, post_llm_verification=None)
         answer = "to wone je"
         _MainUpstream.source = _json_completed(answer)
         _FakeUpstream.payload = _review_payload([_prop("t0", False, "one")])
         status, payload = harness.post(_contract_body(False, input_text=answer))
         self.assertEqual(status, 200)
-        # The strict default-true policy rejects the unsupported
+        self.assertEqual(_answer_text(payload), "to one je")
+        body = json.loads(payload)
+        self.assertEqual(
+            body["llm_language_repair"],
+            rd.build_complete("to wone je", ((3, 7, "one"),), "to one je", 0, 0),
+        )
+        self.assertEqual(len(_FakeUpstream.recorded), 1)
+
+    def test_json_explicit_true_still_strict_same_corpus(self) -> None:
+        # Runtime stage of "explicit true retains strict behavior in
+        # both stages": over the same paired corpus the explicit-true
+        # policy rejects the unsupported proposal end to end.
+        db = self._db(
+            DETECT_ONLY_UNIGRAMS, DETECT_ONLY_BIGRAMS, name="strict-http.sqlite"
+        )
+        harness = self._harness(db, post_llm_verification=True)
+        answer = "to wone je"
+        _MainUpstream.source = _json_completed(answer)
+        _FakeUpstream.payload = _review_payload([_prop("t0", False, "one")])
+        status, payload = harness.post(_contract_body(False, input_text=answer))
+        self.assertEqual(status, 200)
+        # The strict explicit-true policy rejects the unsupported
         # proposal: the completed original is delivered with zero edits.
         self.assertEqual(_answer_text(payload), "to wone je")
         body = json.loads(payload)

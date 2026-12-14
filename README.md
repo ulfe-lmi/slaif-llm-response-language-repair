@@ -18,9 +18,8 @@
 
 </div>
 
-Works online with your existing LLM service, making small, evidence-supported
-language corrections while preserving the rest of each answer. Currently
-configured for Slovenian.
+Works online with your existing LLM service to correct short passages while
+preserving the rest of each answer. Currently configured for Slovenian.
 
 Designed with smaller or highly quantized LLMs in mind, especially when working
 in languages with less training data and tooling support.
@@ -83,11 +82,9 @@ model.
   file at startup (the shipped `concept-verification/repair-proxy.toml` by
   default): how many review calls a longer answer may make, the batch bounds
   and the reviewer thinking effort (default `low`) are operator settings.
-  Longer eligible answers can get more spans corrected. The strict
-  corpus-based linguistic approval that runs after the review can be
-  switched off per deployment with the exact boolean
-  `post_llm_verification = false`; every structural, protected-content and
-  exact-span safety guard stays mandatory in both modes. See
+  Longer eligible answers can get more spans corrected. Corpus verification
+  is off by default. Set `post_llm_verification = true` to require corpus
+  evidence for each proposed correction. See
   [INSTALL.md — Review policy configuration](INSTALL.md#review-policy-configuration).
 - **Automatic repair details** — every supported completed plain-answer
   response also carries one root `llm_language_repair` field: the exact
