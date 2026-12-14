@@ -75,7 +75,8 @@ model.
   buffered JSON answer is repaired only when it is exactly one completed
   assistant string choice finished `stop`, with no tool or legacy function
   calls and no offset annotations; an accepted edit replaces that one content
-  field and adds the automatic details, every other byte is preserved. A
+  field and adds the automatic details, other fields keep their values and
+  text changes only at approved spans. A
   streamed answer keeps its wire order: reasoning-only frames are emitted as
   they arrive while the answer text is held until completion, then content,
   finish, usage and `[DONE]` are delivered in order; an accepted edit rewrites
@@ -88,10 +89,10 @@ model.
   `18023 → 18021` configuration and streaming behavior.
 - **No repair probabilities** — defined `logprobs` metadata is removed from
   every recognized Responses body and chat choice, eligible or not, even when
-  no correction is made: the Responses top-level key, and the chat
-  choice-level key in every parsed chat body or SSE frame. Same-named fields
-  at the top level or inside `delta` / `message` are unrelated user metadata
-  and are preserved.
+  no correction is made: the defined Responses token-probability locations and
+  the choice-level Chat locations in every parsed chat body or SSE frame.
+  Same-named fields at the top level or inside `delta` / `message` are
+  unrelated user metadata and are preserved.
 - **Exact, conservative edits** — only approved original-coordinate spans change;
   protected material, formatting and every other code point are preserved.
 - **Configurable review policy** — the optional review phase reads one TOML
@@ -104,8 +105,9 @@ model.
   [INSTALL.md — Review policy configuration](INSTALL.md#review-policy-configuration).
 - **Automatic repair details** — every supported completed plain-answer
   response also carries one `llm_language_repair` field: the JSON root on the
-  JSON routes and the finish frame's chunk object on a chat stream — in each
-  case the exact original final answer and the final applied edits in Unicode
+  JSON routes, the terminal `response.completed` response on Responses
+  streams and the finish frame's chunk object on a chat stream — in each case
+  the exact original final answer and the final applied edits in Unicode
   code-point coordinates (original and delivered). No request header, startup
   setting or opt-in; the legacy `X-LLM-Language-Repair-Details` header is
   ignored and never forwarded upstream. See
