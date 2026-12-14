@@ -248,10 +248,10 @@ flowchart TD
 ### 5.1 Supported request profile
 
 In the default **transparent** mode the proxy relays every route and protocol,
-modifying only recognized Responses traffic: eligible requests enter the
-repair path, and recognized Responses bodies have defined `logprobs` removed
-(§13). The repair-eligible subset of `POST /v1/responses` traffic is the
-narrow actual predicate: identity encoding; `store` exactly `false`;
+modifying only recognized Responses and Chat Completions traffic: eligible
+requests enter the repair path, and recognized Responses and chat bodies have
+defined `logprobs` removed (§13). The repair-eligible subset of
+`POST /v1/responses` traffic is the narrow actual predicate: identity encoding; `store` exactly `false`;
 `background` absent or `false`; `previous_response_id` and `conversation`
 absent or null; `stream` a boolean; and plain-text output (`response_format`
 and `text.format` type `text`). Tools, function calls, images and
@@ -276,7 +276,33 @@ JSON;
 transparent mode initial exposed reasoning is forwarded early per §5.3 (the
 legacy strict mode keeps SSE fully buffered and delayed). In strict mode Chat
 Completions, health and models-list endpoints do not exist (`404`); in
-transparent mode they are ordinary relayed routes.
+transparent mode the health and models-list endpoints are ordinary relayed
+routes, while the Chat Completions endpoint is the second inbound repair
+route below (its non-eligible traffic is relayed with the §13
+normalization).
+
+The transparent mode supports that second route, `POST /v1/chat/completions`
+(JSON and SSE), classified before the generic passthrough. The request-side
+predicate is narrow: identity encoding and a strict JSON object whose
+`stream` flag (absent = `false`) is a real boolean; an explicitly present
+`response_format` must be the plain-text marker, so structured output
+(`json_object` / `json_schema` or any other shape, including JSON strings in
+`message.content`) is excluded. No other request-side rejection: `tools`,
+`n`, `stream_options` and every other field are the upstream's concern and
+are decided on the response. The repair-eligible chat response is exactly ONE
+completed assistant string choice: `object: chat.completion`, a single
+choice (index absent or 0) whose message carries role `assistant` and a
+nonempty string content, `finish_reason` exactly `stop`, and no
+`tool_calls` or legacy `function_call` anywhere on the choice or message;
+nonempty offset-based `annotations` are unprovable beside an edited answer
+and decline repair (an empty list or absence is supported). Multiple
+choices, tool calls, legacy function calls, non-stop finish, non-string or
+empty content, non-chat objects and malformed envelopes are non-eligible:
+they receive the §13 chat normalization with zero review and are
+otherwise unchanged (malformed bodies byte-identical). The JSON and SSE
+paths share the unchanged repair engine, reviewer slots, pinned Pandoc
+protection and exact original-span patch integrity; the legacy strict mode
+stays Responses-only.
 
 Client-managed history means the next turn's input is the client's own message
 sequence carrying the **delivered final answer** from the previous turn: the
@@ -397,6 +423,39 @@ The §13.1 details are automatic and are never part of the forwarded prefix
 and never forwarded early: they appear exactly once, in the terminal
 `response.completed` event only, as part of the tail transform, and every
 prefix frame stays frame-identical to the extension-free output.
+
+### 5.4 Chat streaming profile (transparent SSE)
+
+For `stream: true` on a 200 `text/event-stream` Chat route (identity
+encoding), the proxy streams the **initial reasoning prefix** as frames
+complete while the body is still captured, and holds every answer field
+until completion. The chat wire is strict: each frame is exactly one
+`data:` line (no `event`/`id`/`retry`/comment fields), the terminal frame
+is exactly `data: [DONE]`, and every JSON frame is a strict object with
+`object: chat.completion.chunk` and a consistent, non-conflicting chunk
+`id`. A frame is forwarded early only when it carries no choice-0 content,
+no `finish_reason` and no usage and is not `[DONE]`: a MIXED
+reasoning/content frame emits a **reasoning-only projection** (envelope
+plus the nonempty string `reasoning` / `reasoning_content` fields)
+immediately, and the matching residual, which omits the projected
+reasoning, is held, so no field is replayed and answer text never leaves
+early. Content frames, usage-only (`choices: []`) frames, the finish frame
+and `[DONE]` are deferred, preserving the wire order content → stop
+→ usage → `[DONE]` on the tail. Repair runs exactly once, and only
+after a valid one-choice `stop` finish + `[DONE]` with nonempty assembled
+content: the shared engine start is the lazy repair callback, so
+zero-review and ineligible streams never touch the engine. An accepted
+edit places the full repaired text in the first nonempty content frame
+(later content frames drop `content`, keeping `delta`); reasoning fields
+stream at their original positions; the §13.1 details ride the finish
+frame's chunk object exactly once, with or without an accepted edit.
+Ineligible or malformed streams flush the held original answer fields
+without review and switch to the §13-aware one-way raw passthrough
+(unchanged frames keep their bytes, including CRLF); an unterminated raw
+tail at EOF is appended verbatim, and whenever that tail is nonempty the
+engine is never dispatched (fail-closed). The over-limit raw fallback, the
+delivery budget, the quiet-close contract and the no-fabricated-terminal
+rule of §5.3 apply unchanged.
 
 ## 6. Text, spans and the Pandoc original mapping
 
@@ -959,6 +1018,14 @@ the bounded unterminated tail is retained, and a malformed frame or over-limit
 tail switches the remainder to verbatim relay in original order. There is no
 operator switch, per-request flag, or eligibility interaction.
 
+The policy reaches the Chat route the same way: the **choice-level**
+`logprobs` key (`choices[i]`) is removed by presence from every parseable
+chat JSON response and chat SSE frame — buffered JSON of any status,
+the streamed early prefix, the deferred tail, the no-review one-way
+fallbacks and the incremental bypass filter — while same-named `logprobs`
+fields at the top level or inside `delta` / `message` are unrelated user
+metadata and are preserved.
+
 Normalization applies **beyond completed 200 paths**: recognized **non-200**
 JSON/SSE bodies are normalized by their actual content type as well, and a
 well-formed envelope that is unsupported, or explicitly incomplete or
@@ -1336,3 +1403,13 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Optional `[grammar]`/`[foreign]` opt-ins in the same immutable TOML snapshot (both exact booleans, shipped false; both require the enabled [gams] + [coleslaw] routes and a schema-v2 index, [foreign] additionally the eight operator resource paths naming existing resources — all pre-bind validated with the fixed content-free refusals, no fallback); the demonstrated six-construction grammar route (same-lemma ranked options without whole-phrase attestation, demonstrated compatibility and comma vetoes, protected-gap/protected-unit abstentions, re-derivation recheck in the composed view) and the demonstrated Hunspell + Apertium foreign-word route (bounded local subprocesses only, hbs-slv translation options plus attested close spellings), both merged into the unchanged deterministic selection with their options carried ONLY in the GaMS moznosti array (§9/§10/§12); the twelfth [review] exact positive integer key review_max_concurrency (shipped default 1 = the historical strictly-sequential behavior byte-for-byte; above 1 = process-wide simultaneous external reviewer request slots shared by ALL client requests, BOTH review routes and the independent batches of ONE completed answer, per-exchange acquisition and release including on error and cancellation, post-slot pre-dispatch cancellation check, deterministic original-submission-order reassembly, per-exchange attempt attribution) (§10/§14); the shipped repair-proxy.toml comment aligned to the actual concurrent-dispatch semantics; no guard, acceptance, wire, budget or failure-semantics change beyond the stated opt-ins. |
 | Preserved | Built-in Qwen Responses flow and its byte-identical wire; the no-index/no-domain detector call shape and all legacy scores; the schema-v1 legacy index behavior; all-true protection defaults; explicit-true strict corpus approval at both stages; historical revision records 18.1–18.13, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
 | Projections and evidence | A-DETECT-01/A-ACCEPT-02/A-LIMIT-01/A-CONFIG-01, DISTILLATION-MAP and MANIFEST with exact byte measurements synchronized (the compact projection kept at its exact prior byte count); focused route, foreign, concurrency, integration, startup and regression checks are actual and source-bound under the pinned Pandoc, alongside the independent real sample100 v2-index route validation and the real-index RepairEngine smoke recorded by the coordinating pane in the private workorder directory; final CI recorded independently. No future pass claim. |
+### 18.15 Current revision (2.13, 2026-12-14)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `110e4fb4bc695919b0afa1af15ee617709049d0e` |
+| Prior architecture | 2.12, SHA-256 `b318e3f54b66470ba43c13162e1f6fb9b59eb395aed9787b0d7cf9b7d5186122` |
+| Authority and class | Owner: inbound Chat Completions repair (JSON and SSE) in a separate PR after the grammar and reviewer-concurrency rounds; D0, order 052-a. |
+| Bounded change | The second transparent-mode inbound route `POST /v1/chat/completions`, classified before the generic passthrough: the narrow request predicate (strict JSON object, boolean `stream`, structured `response_format` excluded, no other request-side rejection), the buffered JSON repair of exactly one completed assistant string choice (single choice with index absent or 0, assistant role, nonempty string content, `finish_reason` exactly `stop`, no `tool_calls` or legacy `function_call`, nonempty offset `annotations` declining repair) on the unchanged shared engine, reviewer slots and pinned Pandoc protection, the §5.4 chat streaming profile (strict single-`data:`-line frames, consistent chunk `id`, early reasoning-only projection of mixed frames with the non-replaying held residual, deferred content/stop/usage/`[DONE]`, exactly-once repair on stop + `[DONE]` + nonempty content via the lazy engine-start callback, details on the finish frame's chunk object, one-way raw passthrough for malformed or ineligible streams, and the verbatim unterminated tail that never dispatches the engine while nonempty), the §13 chat choice-level logprobs removal on every supported path, and the README and compact projections; the legacy strict mode stays Responses-only. |
+| Preserved | The Responses API behavior and its byte-identical wire; the shared exact original-span acceptance, review budgets, envelopes and failure semantics; all-true protection defaults; historical revision records 18.1–18.14, PLAN/CRITICAL, the pinned Pandoc 3.7.0.2 and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-listener JSON and SSE checks, the SSE lifecycle suite, the Responses transport regressions and one real local gateway-to-candidate-proxy-to-upstream request (read-only gateway checkout at the recorded revision, isolated throwaway PostgreSQL, controlled upstream) are actual and source-bound, recorded in the private workorder directory and the final report; final CI recorded independently. No future pass claim. |

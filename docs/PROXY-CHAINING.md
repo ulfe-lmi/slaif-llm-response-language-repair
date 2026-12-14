@@ -52,8 +52,9 @@ mode remains loopback-only.
 
 ## What passes through
 
-- Other API paths and queries, including `/v1/models`, `/health`, Chat Completions,
-  stored-response routes, and ordinary GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS methods.
+- Other API paths and queries, including `/v1/models`, `/health` and
+  stored-response routes, and ordinary GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS
+  methods.
 - Request bodies, including tools, function-call history, images and unknown
   vendor fields, without JSON reserialization or field removal.
 - Client authorization and other end-to-end request headers; upstream status,
@@ -74,9 +75,14 @@ This is an HTTP API reverse proxy, not a CONNECT tunnel or WebSocket gateway.
 
 ## When repair runs
 
-Only `POST /v1/responses` with explicit `store: false`, no stored-conversation
-linkage or background generation, and no structured-output format is considered.
-The request may declare tools or contain multimodal input and tool history.
+`POST /v1/responses` with explicit `store: false`, no stored-conversation
+linkage or background generation, and no structured-output format is
+considered, and, as the second inbound route, `POST /v1/chat/completions`
+(JSON and SSE): its repair-eligible response is exactly one completed
+assistant string choice finished `stop`, with no tool or legacy function
+calls and no offset annotations, and its request side is relayed as
+delivered (ARCHITECTURE section 5.4). The request may declare tools or
+contain multimodal input and tool history.
 The response must independently satisfy the existing completed plain-text
 envelope and SSE ownership rules. Function arguments, reasoning and tool results
 are never repair targets. A final text answer may therefore be repaired even
@@ -101,7 +107,8 @@ root `llm_language_repair` metadata field (original final answer plus the
 final applied edits in code-point coordinates; with no accepted edits, the
 exact original and an empty edit list); in streaming mode the unchanged
 prefix frames still arrive first and the metadata appears only in the
-terminal completion. The retired header never reaches the upstream. See
+terminal completion, which for the chat stream is the finish frame's chunk
+object. The retired header never reaches the upstream. See
 [INSTALL.md — Original answer and applied-edit details](../INSTALL.md#original-answer-and-applied-edit-details).
 
 ## Legacy strict mode
