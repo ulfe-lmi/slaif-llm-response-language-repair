@@ -713,6 +713,7 @@ class RealEntrypointWiringTests(unittest.TestCase):
             self.tmp,
             "nondefault.toml",
             "[review]\ncharacters_per_call = 512\ntimeout_seconds = 7.5\n"
+            "review_max_concurrency = 2\n"
             f'prompt_file = "{wiring_prompt}"\n',
         )
         seen: dict[str, object] = {}
@@ -805,8 +806,20 @@ class RealEntrypointWiringTests(unittest.TestCase):
         # engine, and that engine's reviewer is exactly the recorded
         # reviewer instance.
         self.assertIs(server.engine, seen["engine"])
-        reviewer = cast(ResponsesReviewer, server.engine.reviewer)
+        # Order 051-a, R4: main() wraps the route reviewer in the
+        # process-wide slot bound; the engine holds exactly that
+        # wrapper, and the wrapper holds exactly the recorded route
+        # reviewer (the historical structural interface is kept by
+        # pass-through).
+        wrapped = server.engine.reviewer
+        self.assertIsInstance(wrapped, proxy.SlotLimitedReviewer)
+        reviewer = cast(ResponsesReviewer, wrapped.inner)
         self.assertIs(reviewer, reviewers[0])
+        # Order 051-a, R4: the NON-DEFAULT process-wide slot limit
+        # reached the real wrapper's pool, equal to the same policy
+        # value the reviewer holds.
+        self.assertEqual(reviewer.policy.review_max_concurrency, 2)
+        self.assertEqual(wrapped.pool.limit, 2)
         # The environment override wins over the file (9.25 > 7.5) and
         # the file value (512) reached the real runtime; a dropped file
         # or environment setting changes one of these assertions.
@@ -869,8 +882,10 @@ class ProtectionPolicyWiringTests(unittest.TestCase):
         self.assertEqual(
             ctx.exception.detail,
             # Order 050-a: the optional [coleslaw] sibling (parsed by its
-            # own loader) joins the documented allowed section names.
-            "only the review, gams, coleslaw, repair and protection tables are allowed",
+            # own loader) joins the documented allowed section names;
+            # order 051-a adds the [grammar] and [foreign] siblings.
+            "only the review, gams, coleslaw, grammar, foreign, repair and"
+            " protection tables are allowed",
         )
         self.assertNotIn("attacker-section", str(ctx.exception))
 
@@ -1953,3 +1968,183 @@ class ColeslawEntrypointWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewMaxConcurrencyTests(unittest.TestCase):
+    """Strict positive-int [review] review_max_concurrency (order
+    051-a, R4): the shipped default 1 keeps the historical
+    strictly-sequential behavior; only a positive int (never a bool,
+    float, zero, negative or string) is accepted."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _load(self, body: str) -> rp.ReviewPolicy:
+        return rp.load_review_policy(_write(self.tmp, "c.toml", body))
+
+    def _expect(self, body: str, label: str) -> None:
+        path = _write(self.tmp, "bad.toml", body)
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.load_review_policy(path)
+        self.assertEqual(ctx.exception.label, label)
+
+    def test_absent_key_is_shipped_default_one(self) -> None:
+        policy = self._load("[review]\n")
+        self.assertEqual(policy.review_max_concurrency, 1)
+        self.assertEqual(policy.review_max_concurrency, rp.DEFAULT_REVIEW_MAX_CONCURRENCY)
+
+    def test_explicit_positive_int(self) -> None:
+        policy = self._load("[review]\nreview_max_concurrency = 2\n")
+        self.assertEqual(policy.review_max_concurrency, 2)
+
+    def test_bool_as_int_rejected(self) -> None:
+        self._expect("[review]\nreview_max_concurrency = true\n", "wrong type")
+
+    def test_float_as_int_rejected(self) -> None:
+        self._expect("[review]\nreview_max_concurrency = 2.0\n", "wrong type")
+
+    def test_zero_rejected(self) -> None:
+        self._expect("[review]\nreview_max_concurrency = 0\n", "invalid bound")
+
+    def test_negative_rejected(self) -> None:
+        self._expect("[review]\nreview_max_concurrency = -2\n", "invalid bound")
+
+    def test_string_rejected(self) -> None:
+        self._expect(
+            "[review]\nreview_max_concurrency = \"2\"\n", "wrong type"
+        )
+
+
+class GrammarSelectionTests(unittest.TestCase):
+    """Strict [grammar] selection parsing and enabled validation
+    (order 051-a, R2)."""
+
+    @staticmethod
+    def _doc(
+        review: dict[str, object] | None = None,
+        gams: dict[str, object] | None = None,
+        coleslaw: dict[str, object] | None = None,
+        grammar: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        document: dict[str, object] = {"review": review if review is not None else {}}
+        if gams is not None:
+            document["gams"] = gams
+        if coleslaw is not None:
+            document["coleslaw"] = coleslaw
+        if grammar is not None:
+            document["grammar"] = grammar
+        return document
+
+    def test_absent_section_is_disabled_default(self) -> None:
+        self.assertEqual(
+            rp.parse_grammar_policy_document({"review": {}}),
+            rp.GrammarPolicy(enabled=False),
+        )
+
+    def test_unknown_key_refused(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_grammar_policy_document(
+                self._doc(grammar={"enabled": True, "model": "x"})
+            )
+        self.assertEqual(ctx.exception.label, "unknown key")
+
+    def test_enabled_requires_gams_and_coleslaw(self) -> None:
+        grammar = rp.parse_grammar_policy_document(
+            self._doc(grammar={"enabled": True})
+        )
+        self.assertEqual(grammar, rp.GrammarPolicy(enabled=True))
+        gams_off = rp.GamsPolicy()
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_grammar_selection(grammar, gams_off, rp.ColeslawPolicy())
+        self.assertEqual(ctx.exception.label, "missing gams")
+        gams = rp.GamsPolicy(
+            enabled=True, base_url="http://127.0.0.1:8642/v1", model="gams-12b"
+        )
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_grammar_selection(
+                grammar, gams, rp.ColeslawPolicy(enabled=False)
+            )
+        self.assertEqual(ctx.exception.label, "missing coleslaw")
+        coleslaw = rp.ColeslawPolicy(enabled=True, index_path="/srv/coleslaw.db")
+        rp.validate_grammar_selection(grammar, gams, coleslaw)  # must not raise
+
+    def test_disabled_is_inert(self) -> None:
+        rp.validate_grammar_selection(
+            rp.GrammarPolicy(),
+            rp.GamsPolicy(),
+            rp.ColeslawPolicy(),
+        )
+
+
+class ForeignSelectionParseTests(unittest.TestCase):
+    """Strict [foreign] selection parsing and the enabled dependency
+    validation (order 051-a, R2); the existing-resource validation is
+    covered by test_foreign_detection with real temporary files."""
+
+    @staticmethod
+    def _doc(
+        gams: dict[str, object] | None = None,
+        coleslaw: dict[str, object] | None = None,
+        foreign: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        document: dict[str, object] = {"review": {}}
+        if gams is not None:
+            document["gams"] = gams
+        if coleslaw is not None:
+            document["coleslaw"] = coleslaw
+        if foreign is not None:
+            document["foreign"] = foreign
+        return document
+
+    def test_absent_section_is_disabled_default(self) -> None:
+        self.assertEqual(
+            rp.parse_foreign_policy_document({"review": {}}),
+            rp.ForeignPolicy(),
+        )
+
+    def test_unknown_key_refused(self) -> None:
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.parse_foreign_policy_document(
+                self._doc(foreign={"enabled": True, "model": "x"})
+            )
+        self.assertEqual(ctx.exception.label, "unknown key")
+
+    def test_enabled_requires_gams_and_coleslaw(self) -> None:
+        foreign = rp.parse_foreign_policy_document(
+            self._doc(foreign={"enabled": True})
+        )
+        self.assertEqual(foreign, rp.ForeignPolicy(enabled=True))
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_foreign_selection(
+                foreign, rp.GamsPolicy(), rp.ColeslawPolicy()
+            )
+        self.assertEqual(ctx.exception.label, "missing gams")
+        gams = rp.GamsPolicy(
+            enabled=True, base_url="http://127.0.0.1:8642/v1", model="gams-12b"
+        )
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_foreign_selection(
+                foreign, gams, rp.ColeslawPolicy(enabled=False)
+            )
+        self.assertEqual(ctx.exception.label, "missing coleslaw")
+
+    def test_enabled_blank_resource_refused(self) -> None:
+        gams = rp.GamsPolicy(
+            enabled=True, base_url="http://127.0.0.1:8642/v1", model="gams-12b"
+        )
+        coleslaw = rp.ColeslawPolicy(enabled=True, index_path="/srv/coleslaw.db")
+        with self.assertRaises(rp.ReviewPolicyError) as ctx:
+            rp.validate_foreign_selection(
+                rp.ForeignPolicy(enabled=True), gams, coleslaw
+            )
+        self.assertEqual(ctx.exception.label, "wrong type")
+        self.assertIn("hunspell_path", str(ctx.exception))
+
+    def test_disabled_is_inert(self) -> None:
+        rp.validate_foreign_selection(
+            rp.ForeignPolicy(), rp.GamsPolicy(), rp.ColeslawPolicy()
+        )

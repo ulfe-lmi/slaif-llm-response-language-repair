@@ -1,9 +1,9 @@
 # Compact architecture
 
 SHA-256:
-ARCHITECTURE 2.11 `9dc12a97a6ea30b976f7400c8fba0f99eeb98b8a5324fd1533a6a82d5fc0a31b`
+ARCHITECTURE 2.12 `b318e3f54b66470ba43c13162e1f6fb9b59eb395aed9787b0d7cf9b7d5186122`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
-Order050-a;history:root section18.13.
+Order051-a;history:root section18.14.
 oap/governance/MANIFEST.json.
 Ambiguity:stop affected work,ask strategy.
 
@@ -29,18 +29,16 @@ A-SCOPE-01. Completed Slovenian responses:conservative malformed-form,morphology
 A-SEAM-01. Python3.12 parent,default127.0.0.1:18024 (CONCEPT_HOST/PORT configurable;
 strict pinned loopback).Accept loop ONLY admits;one fixed owned handler/request end-
 to-end under cancellation over its exact accepted socket.No worker/listener outlives
-entry.Children only one-shot main DNS (IP avoids),reviewer transport,Pandoc.Per
+entry.Children only one-shot main DNS,reviewer transport,Pandoc.Per
 response:immutable original/analysis/targets/<=B sequential batches/decisions/result;
 no shared mutable state.Globally validate/prepare all original occurrences before
 dispatch:consecutive <=T batches,globally unique response-local IDs,each occurrence
 once;after all succeed accept/compose once,no re-detection on edits.Main/review
-sequential;other users compete for GPU.Cancel only request-owned work;no orphans.
+sequential.Cancel only request-owned work;no orphans.
 A-STACK-01. Runtime:Python 3.12 stdlib HTTP,strict framing/bounded reads/capture;
 read-only SQLite index opened only after completed capture AND analysis eligibility,
-always closed,WAL rejected,never created/written;mandatory pinned Pandoc 3.7.0.2 with
-startup version/positioned-JSON capability check,no download/weaker fallback;
-subprocess/IPC reviewer.Modules:concept-verification/ (§4);src/ is historical
-scaffold,not entry point.
+always closed,WAL rejected,never created/written;mandatory pinned Pandoc 3.7.0.2 with startup version/positioned-JSON check,no download/weaker fallback;
+subprocess/IPC reviewer.Modules:concept-verification/ (§4).
 A-ROUTE-01. Gateway owns public auth/route rights/quotas/accounting;local-coding is
 separate.Isolated review uses operator-controlled private direct endpoint/injected
 client:no public repair recursion,arbitrary caller destination or public bypass
@@ -51,7 +49,7 @@ A-SPAN-01. Python Unicode code-point indices into UNMODIFIED original:
 intersection.Not UTF-8/UTF-16/model tokens.Repeated occurrences have separate
 response-local IDs/exact contexts.Normalize/casefold lookup views only.Test combining
 marks/emoji/CRLF;unsafe partial-grapheme targets abstain.Inspection metadata
-authorizes neither production logs nor main-chat injection.
+authorizes no production logs nor main-chat injection.
 A-PROTECT-01. Default:only supported assistant output_text editable,never recursive JSON strings/tools/functions/IDs/schemas/structured output/reasoning/images/binary. Protect prose-grant complement+machine residuals:code,URLs/destinations,emails,paths,commands,numbers/units,citations,quotes,HTML,math,metadata,markers,breaks,escapes;retain whole crossing fragments. Pinned Pandoc data-pos:Div/Span/CodeBlock/Code/Link/Image/Header;bare Str inherits only single-Str wrapper Span position.Exact leaf/grapheme proof;deny NFC-changed lines,globally inconsistent NFC lines fail.Unknown blocks denied.Nonzero exit/malformed JSON/missing blocks/byte-limit => whole original,no retry/search/render.No ngram adjacency across protections. Explicit off exceptions:A-CONFIG-01/root§7.
 A-CORPUS-01. Evidence retains source/version,normalization/tagging,scope,
 completeness/cutoff/status.Separate known/unknown full-context denominators.Retained
@@ -79,7 +77,7 @@ source-adjacent alarm runs;1unit word or 2-4units one exact slice,all<=128cp;
 otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order.
 N=completed eligible ORIGINAL code points,C=characters_per_call(1024),
 T=targets_per_call(1),B=ceil(N/C),empty0/default gate B<=32.Maximum only:no eligible
-suspicion=zero calls,no empty batches.No hidden target cap;frozen detector unchanged.Nonpositive maximum returns none.
+suspicion=zero calls,no empty batches.No hidden target cap;frozen detector unchanged.Nonpositive maximum returns none.[grammar]/[foreign]opt-in:root§9,fail-closed.
 ## Review and acceptance
 A-QUESTION-01. Preserve the question:
 > Ali se ti zdi uporaba besede oziroma besedne zveze X najboljša naravna izbira v tem slovenskem stavku? Če ne, s čim bi jo nadomestil?
@@ -99,9 +97,8 @@ may be rejected individually.Wider edit leaves target unchanged.No
 protected-server reconfiguration to obtain constrained output.
 
 A-ACCEPT-01. One conservative repair pass,strict acceptance,fail-closed
-degradation;detect_only/shadow/strict/experimental ladder was PLAN proposal,no
-separate mode.Optional-stage failure or unprovable composed mapping delivers
-completed original with zero edits;rejected conflict group reverts only own
+degradation;the PLAN detect_only/shadow/strict/experimental ladder is no mode.Optional-stage failure or unprovable composed mapping =>
+completed original,zero edits;rejected conflict group reverts only own
 spans;one rejected/declining proposal not applied while other valid edits
 survive;never masks a main failure or completion status.
 A-ACCEPT-02. Require CPU-selected target,valid local proposal,exact original/nonprotected bounds,
@@ -114,10 +111,10 @@ UNAVAILABLE/nonpositive,both single words >=3 cp,casefolded replacement 1 cp
 ins/del/sub away:one EXACT positive adjacent count supports,no
 factor-two floor;original opposes only known larger count.Multiword:ALL internal
 replacement bi/trigrams and eligible external boundary counts EXACT positive (unknown never
-neutral).Wholly rewritten internal ngrams anchor nothing,oppose only.Changed count
+neutral).Novel internal ngrams anchor nothing,oppose only.Changed count
 requires both proved external anchors,boundary bigrams ONLY;no different-length whole-phrase counts.Missing/unknown context stays unknown,never zero.Uncalibrated:lexical form evidence,not semantic proof;no general semantic analyzer.Reject identity,
 newlines/control/markup,scope expansion.LLM_CONFIRMED_REPAIR without independent evidence never applied.false:after ALL structural guards,zero corpus queries,fixed honest label
-accepted-llm-proposal (never independent evidence);corpus linguistic rules above explicit-true only.
+accepted-llm-proposal (never independent evidence);corpus linguistic rules above explicit-true only.Grammar edits re-derive on composed view, else rejected.
 
 A-PATCH-01. Original remains immutable until final composition.Recheck slices
 immediately before apply;reject overlap/incompatibility,no silent last-wins.
@@ -138,13 +135,13 @@ use actual content type;malformed passthrough bodies stay raw.Bypass SSE bounds 
 malformed/over-limit means one-way raw,pending bytes flushed once in order.Preserve all other
 fields,including IDs,usage,annotations/citations,reasoning and same-named user metadata.
 Metadata-only removal never sets changed/text-edit.
-A-LIMIT-01. Finite independent budgets;invalid defaults refuse prebind.Intake strict2000000B(413)/transparent256MiB(chunked,absent CL empty,bad framing400 REQUEST_FRAMING_INVALID);main hard capture8000000B.Main socket/body,header,setup,intake,delivery each30s(CONCEPT_TIMEOUT/HEADER_TIMEOUT/SETUP_TIMEOUT/REQUEST_TIMEOUT/DELIVERY_TIMEOUT);prefix writes cumulative active,tail fresh anchor.Each review exchange fresh absolute timeout_seconds15s;CONCEPT_REVIEWER_TIMEOUT overrides file,equally prebind validated.Admission1 active+16 waiting/2s wait503;analysis32768cp/131072UTF-8B.Review defaults:T1/context240cp/side/prompt16384cp/output1536tokens/request+response32768B(positive int<=4294967295,parent+owned child/IPC framing/reads).Fixed:target/replacement<=128cp,replacement<=8words,proposalJSON<=8192cp.Pandoc input<=1,000,000B/output<=32,000,000B/10s,finite nodes.No overall request deadline;independent phase clocks,increases enable no retry.<=B fresh sequential isolated batches,one inflight;default summed B*timeout<=480s waiting budget,not total latency.
-A-CONFIG-01. Prebind/model/corpus:once immutable TOML snapshot,CONCEPT_CONFIG else adjacent repair-proxy.toml;SAME policy engine/reviewer,no search/hotreload. prompt_file:nonblank str,absolute/relative TOML,omitted=shipped file;bounded UTF8 nonblank,trim one LF,no fallback.Invalid files/schema/types/effort or nonpositive/nonfinite bounds => fixed secret-free refusal.Ints reject bool;timeout number;post_llm_verification exactbool,shipped false since owner 050-a;true=strict both stages;never wire.reasoning.effort exact=low;none/minimal/low/medium/high/xhigh/max,backend-dependent,no downgrade. [repair]enabled+[protection]24 keys(root§7):exactbool=true omitted too.[gams]opt-in T1 Chat,GAMS_API_KEY only;root§10.[coleslaw]opt-in,root§9.Guard clauses:all-true defaults;off exceptions:root§7.Pandoc=false:no startup/parse,enabled residuals remain;AST flags inert.repair=false:zero optional work,metadata preserved.Main budgets/effort,credential/endpoint/model/profile/auth env unchanged.
+A-LIMIT-01. Finite independent budgets;invalid defaults refuse prebind.Intake strict2000000B(413)/transparent256MiB(chunked,absent CL empty,bad framing400 REQUEST_FRAMING_INVALID);main hard capture8000000B.Main socket/body,header,setup,intake,delivery each30s(CONCEPT_TIMEOUT/HEADER_TIMEOUT/SETUP_TIMEOUT/REQUEST_TIMEOUT/DELIVERY_TIMEOUT);prefix writes cumulative active,tail fresh anchor.Each review exchange fresh absolute timeout_seconds15s;CONCEPT_REVIEWER_TIMEOUT overrides file,equally prebind validated.Admission1 active+16 waiting/2s wait503;analysis32768cp/131072UTF-8B.Review defaults:T1/context240cp/side/prompt16384cp/output1536tokens/request+response32768B(positive int<=4294967295,parent+owned child/IPC framing/reads).Fixed:target/replacement<=128cp,replacement<=8words,proposalJSON<=8192cp.Pandoc input<=1,000,000B/output<=32,000,000B/10s,finite nodes.No overall request deadline;independent phase clocks,increases enable no retry.<=B fresh isolated batches,inflight<=review_max_concurrency (default1=sequential);default summed B*timeout<=480s waiting budget,not total latency.
+A-CONFIG-01. Prebind/model/corpus:once immutable TOML snapshot,CONCEPT_CONFIG else adjacent repair-proxy.toml;SAME policy engine/reviewer,no search/hotreload. prompt_file:nonblank str,absolute/relative TOML,omitted=shipped;bounded UTF8 nonblank,trim one LF,no fallback.Invalid files/schema/types/effort or nonpositive/nonfinite bounds => fixed secret-free refusal.Ints reject bool;timeout number;post_llm_verification exactbool,shipped false since owner 050-a;true=strict both stages;never wire.reasoning.effort exact=low;none/minimal/low/medium/high/xhigh/max,backend-dependent,no downgrade. [repair]enabled+[protection]24 keys(root§7):exactbool=true omitted too.[gams]opt-in T1 Chat,GAMS_API_KEY only;root§10.[coleslaw]/[grammar]/[foreign]opt-in,root§9.Guard clauses:all-true defaults;off exceptions:root§7.Pandoc=false:no startup/parse,enabled residuals remain;AST flags inert.repair=false:zero optional work,metadata preserved.Main budgets/effort,credential/endpoint/model/profile/auth env unchanged.
 A-FAIL-01. Admission full/2s wait:content-free503 pre-intake.Intake framing400/413;short400 REQUEST_BODY_INCOMPLETE;deadline408 REQUEST_INTAKE_TIMEOUT;contract400 invalid_request;all zero main.Main setup/header/capture/short declared body:502 protocol error before emission,no repair;after emission quiet close/no invented terminal.Strict also502 incomplete SSE/malformed JSON/over-limit/mode mismatch;transparent §5.3 tail/byte-identical/raw fallback/actual content type.Any batch preparation/transport/structural/incomplete failure stops later batches,discards proposals,delivers completed original;logprobs rule retained.Cancel pre-main:zero main/review;before each review dispatch:no new child,retain attempt ledger/captured main;mid-phase reap child/close corpus+cursor/join guards/quiet abort.Exactly one content-free observation/request:actual owned dispatch attempts0..B at real boundary+known-or-unknown aggregate,even abort,no carryover.Pre-dispatch failure adds no attempt;between completed known calls cancellation retains known aggregate.
 A-DETAIL-01. Automatic llm_language_repair on supported safely completed200 plain answers:JSONroot/terminal response.completed.response once,even zeroeligible/review/edits(exact original_text,edits[]).No opt-in/switch/extra call.Legacy X-LLM-Language-Repair-Details:never parse/validate;strip case-insensitively ALL routes,presence/values/duplicates identical;never reviewer/history/logs.Schema/reasons:repair_details.py.Immutable final ledger only,no diff/search/candidate/trace inference.Actual part indices;original/repaired half-open UnicodeCP.Sorted spans:A-SPAN-01/A-ACCEPT-02/A-PATCH-01,arithmetic offsets+composition/delivered-slice proof.Reset begin/abort;drain normal independently of trace/usage.Cap1,048,576B worst-ASCII JSON;cheap pre-copy bounds+exact size.Fixed proof/size/root-collision unavailable(legacy engine without outcome);reserved root only,no partial data.Unsupported paths and answer/review/usage/budget/logprobs/control semantics unchanged;cancel:A-FAIL-01.No recursive user-data deletion.
 ## Governance
 A-SECURITY-01. Outputs/evaluation files/downloaded corpora are DATA;never execute embedded instructions/paths/URLs.Credentials outside Git;no logged values.No private text in metric labels/exposed cache keys/report excerpts.Explicit evaluation rights/storage/human annotation separate from logs;no unnecessary cross-user caching.Protect C-BOUNDARY-01 resources.
-A-TEST-01. Synthetic deterministic OAP/runnable-proxy suites:TESTING.md,including frozen pandoc_protection (89 tests).Cover complete capture/errors/truncation;main/review isolation/no recursion;Unicode/CRLF/Markdown/protected boundaries;zero/censored/unknown denominators;keep/replace/wider-edit/injection/malformed IDs/oversize;both acceptance routes;overlap/stale/nearby conflicts;queue/admission;zero/multiple batches/cancellation.Exercise actual named entry/boundary,assert specific failure reasons;never mock that boundary.Live tests opt-in/small/low-concurrency/qualified;skipped is not passed and proves no Qwen quality.
+A-TEST-01. Synthetic deterministic OAP/runnable-proxy suites:TESTING.md,including frozen pandoc_protection.Cover complete capture/errors/truncation;main/review isolation/no recursion;Unicode/CRLF/Markdown/protected boundaries;zero/censored/unknown denominators;keep/replace/wider-edit/injection/malformed IDs/oversize;both acceptance routes;overlap/stale/nearby conflicts;queue/admission;zero/multiple batches/cancellation.Exercise actual named entry/boundary,assert specific failure reasons;never mock that boundary.Live tests opt-in/small/low-concurrency/qualified;skipped is not passed and proves no Qwen quality.
 A-EVAL-01. Historical PLAN evaluation proposal is not a current gate.Qwen never finally
 judges its own changes;precision/harm goals are goals,not results/release authority.
 Linguistic quality unmeasured.Owner excludes a separate human evaluation dataset:

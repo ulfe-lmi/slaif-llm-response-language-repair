@@ -30,7 +30,13 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from review_policy import COLESLAW_SECTION, GAMS_SECTION, load_config_document
+from review_policy import (
+    COLESLAW_SECTION,
+    FOREIGN_SECTION,
+    GAMS_SECTION,
+    GRAMMAR_SECTION,
+    load_config_document,
+)
 
 REPAIR_SECTION = "repair"
 PROTECTION_SECTION = "protection"
@@ -46,6 +52,8 @@ ALLOWED_SECTIONS: frozenset[str] = frozenset(
         "review",
         GAMS_SECTION,
         COLESLAW_SECTION,
+        GRAMMAR_SECTION,
+        FOREIGN_SECTION,
         REPAIR_SECTION,
         PROTECTION_SECTION,
     }
@@ -169,7 +177,8 @@ def parse_protection_policy_document(document: Any) -> ProtectionPolicy:
             # name is never echoed; only the allowed section names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, coleslaw, repair and protection tables are allowed",
+                "only the review, gams, coleslaw, grammar, foreign, repair"
+                " and protection tables are allowed",
             )
     values: dict[str, Any] = {}
     repair = document.get(REPAIR_SECTION)

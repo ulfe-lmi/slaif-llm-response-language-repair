@@ -2323,13 +2323,23 @@ class ConstructorWiringTests(unittest.TestCase):
         self.assertGreater(port, 1024)
         self.assertNotEqual(port, 18024)
         self.assertEqual(created[0].socket.fileno(), -1)
-        # The real engine and real validating reviewer were wired.
+        # The real engine and real validating reviewer were wired
+        # through the process-wide slot wrapper (order 051-a, R4):
+        # the engine holds exactly the SlotLimitedReviewer, the
+        # wrapper holds exactly the recorded validating reviewer, and
+        # the configured slot limit reached the real wrapper's pool.
         engine = created[0].engine
         self.assertIsInstance(engine, proxy.RepairEngine)
-        self.assertIsInstance(engine.reviewer, Recorder)
+        wrapped = engine.reviewer
+        self.assertIsInstance(wrapped, proxy.SlotLimitedReviewer)
+        self.assertIsInstance(wrapped.inner, Recorder)
         self.assertEqual(len(created_reviewers), 1)
-        self.assertIs(engine.reviewer, created_reviewers[0])
+        self.assertIs(wrapped.inner, created_reviewers[0])
         self.assertEqual(created_reviewers[0].timeout, REVIEWER_HTTP_TIMEOUT_SECONDS)
+        self.assertEqual(
+            wrapped.pool.limit,
+            created_reviewers[0].policy.review_max_concurrency,
+        )
 
 
 class LegacyPreservationTests(unittest.TestCase):

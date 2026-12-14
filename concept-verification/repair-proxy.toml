@@ -19,7 +19,10 @@
 # single-target GaMS Chat Completions reviewer (disabled by default);
 # the optional [coleslaw] table selects the optional offline
 # aggregate-evidence index that feeds that opt-in route (disabled by
-# default).
+# default); the optional [grammar] table selects the demonstrated
+# six-construction grammar route and the optional [foreign] table
+# selects the spelling gate plus Hunspell/Apertium foreign-word route
+# (both disabled by default, both GaMS/opt-in only).
 #
 # Every numeric field must be finite and strictly positive. Integer fields
 # must be exact integers (a boolean is rejected). timeout_seconds is a
@@ -45,8 +48,29 @@ characters_per_call = 1024
 # CPU-selected occurrences are scaled to at most B * targets_per_call,
 # batched in consecutive groups of this many per fresh reviewer request
 # (each occurrence is batched at most once; no re-detection on edited
-# text). Sequential, at most one batch in flight, no retry.
+# text).  The batches in flight are bounded by review_max_concurrency
+# (the shipped default 1 keeps them strictly sequential), no retry.
 targets_per_call = 1
+
+# Process-wide external reviewer concurrency (order 051-a, exact
+# positive integer, shipped default 1): the maximum number of
+# SIMULTANEOUS external reviewer requests across ALL client requests
+# and BOTH review routes (the built-in Qwen route and the opt-in GaMS
+# route) in this proxy process.  The shipped default 1 keeps the
+# historical strictly-sequential behavior; an operator setting 2 (for
+# example for the Titan pool) permits at most two simultaneous
+# external reviewer requests, and a third may never start while two
+# are held.  With a value above 1 the independent batches - all client
+# requests, both review routes and the independent batches of ONE
+# completed answer - share these process-wide slots and may run
+# concurrently via the response-local executor; a further batch never
+# starts while all configured slots are held, and the records are
+# reassembled in original submission order.  The review budgets, the
+# deterministic application order and the streaming semantics are
+# unchanged; slots are released on error and cancellation.  Zero,
+# negative, boolean or non-integer values refuse startup with a fixed
+# content-free reason.
+review_max_concurrency = 1
 
 # Bounded original context serialized per target occurrence, in code
 # points, on each side of the target.
@@ -250,3 +274,66 @@ model = ""
 [coleslaw]
 enabled = false
 index_path = ""
+
+# Optional demonstrated COLESLAW grammar route (order 051-a, exact
+# boolean): disabled by default - this shipped file never runs the
+# grammar constructions, and an older external TOML without this table
+# behaves exactly the same way.  When enabled, startup additionally
+# requires the GaMS reviewer AND the COLESLAW index to be enabled, and
+# the index to be schema version 2 (the demonstrated six
+# constructions - numeral, adjective, determiner, preposition,
+# participle, coordinated participle - read only the offline lemma/
+# POS/form/feature distributions and adjacent pattern frequencies; no
+# CLASSLA at runtime).  The route only adds bounded same-lemma ranked
+# options (the whole new phrase never needs attestation) for the
+# opt-in GaMS moznosti array, with the demonstrated comma-ambiguity
+# veto and the recheck after interacting edits; every acceptance,
+# protection and exact-span gate stays in force.  Restart the proxy
+# after editing (no hot reload); exact booleans only, unknown keys
+# refuse startup with a fixed content-free reason.
+[grammar]
+enabled = false
+
+# Optional demonstrated spelling gate plus Hunspell/Apertium
+# foreign-word route (order 051-a, exact boolean and strings):
+# disabled by default - this shipped file never runs the foreign route
+# or invokes any external tool, and an older external TOML without
+# this table behaves exactly the same way.  When enabled, startup
+# additionally requires the GaMS reviewer AND the COLESLAW index to be
+# enabled, and EVERY path below must name an existing resource
+# (regular files for the five file keys, existing directories for the
+# two *_dir keys) - a missing resource fails startup clearly (no
+# fallback, search or empty route).  At runtime the tools are invoked
+# ONLY through bounded local subprocesses (argv array, never a shell,
+# one isolated word per call, bounded stdout, hard timeout); an
+# operational tool failure preserves the completed original.  The
+# route only adds bounded single-word options (the hbs-slv translation
+# when the Croatian dictionary knows the word, the Slovenian dictionary
+# does not and the translation differs from the word; plus the
+# attested close spellings for a word unknown in the court index) for
+# the opt-in GaMS moznosti array.  Operator-provided resources, for
+# example a system hunspell plus hr/slo dictionaries and the apertium
+# hbs-slv data directory:
+#
+#   [foreign]
+#   enabled = true
+#   hunspell_path = "/usr/bin/hunspell"
+#   hr_aff_path = "/usr/share/hunspell/hr_HR.aff"
+#   hr_dic_path = "/usr/share/hunspell/hr_HR.dic"
+#   sl_aff_path = "/usr/share/hunspell/sl_SI.aff"
+#   sl_dic_path = "/usr/share/hunspell/sl_SI.dic"
+#   apertium_bin_dir = "/usr/bin"
+#   apertium_data_dir = "/usr/share/apertium"
+#
+# Restart the proxy after editing (no hot reload); exact booleans and
+# strings only, unknown keys refuse startup with a fixed content-free
+# reason.
+[foreign]
+enabled = false
+hunspell_path = ""
+hr_aff_path = ""
+hr_dic_path = ""
+sl_aff_path = ""
+sl_dic_path = ""
+apertium_bin_dir = ""
+apertium_data_dir = ""

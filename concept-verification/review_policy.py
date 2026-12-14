@@ -72,6 +72,37 @@ file.  The statistics never change an answer by themselves: every
 detection, acceptance and protection gate stays in force.  Every
 refusal stays a fixed content-free label.
 
+The optional ``[grammar]`` table (order 051-a, R2) selects the
+demonstrated six-construction COLESLAW grammar route: ``enabled``
+(exact bool, default false).  Older files without the section stay
+disabled.  When enabled, the GaMS reviewer and the ``[coleslaw]`` index
+must be enabled as well (the route reads only the index v2
+lemma/POS/form/feature distributions and adjacent pattern frequencies,
+and every option rides the opt-in GaMS ``moznosti`` array); the index
+must be schema version 2, opened and validated before any bind.
+
+The optional ``[foreign]`` table (order 051-a, R2) selects the
+demonstrated spelling gate plus Hunspell/Apertium foreign-word route:
+``enabled`` (exact bool, default false) and the explicit tool/data
+paths (``hunspell_path``, ``hr_aff_path``, ``hr_dic_path``,
+``sl_aff_path``, ``sl_dic_path``, ``apertium_bin_dir``,
+``apertium_data_dir`` - all exact strings, blank allowed while
+disabled).  When enabled, the GaMS reviewer and the ``[coleslaw]``
+index must be enabled as well and every path must name an existing
+regular file (or directory for the two ``*_dir`` keys) - a missing
+resource is a clear startup failure, never a silent fallback, and an
+operational tool failure at runtime preserves the original.  The tools
+are never invoked through a shell: one bounded local subprocess per
+isolated word with an argv array, a bounded stdout read and a hard
+timeout.
+
+``[review] review_max_concurrency`` (order 051-a, R4) is an exact
+positive integer (default 1) bounding the process-wide number of
+simultaneous external reviewer requests across ALL client requests and
+ALL review routes; the default 1 keeps the historical strict
+sequential behavior.  Slots are released on error and cancellation and
+the deterministic application order of the decisions is preserved.
+
 Failures are :class:`ReviewPolicyError` with fixed content-free diagnostic
 labels: they name the offending section/key and the expected constraint,
 never the offending value or any credential.
@@ -103,14 +134,28 @@ SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 REVIEW_SECTION = "review"
 GAMS_SECTION = "gams"
 
+#: Sibling sections parsed by their own strict parsers (order 051-a):
+#: ``[grammar]`` (the demonstrated grammar route) and ``[foreign]``
+#: (the spelling gate plus Hunspell/Apertium foreign-word route).
+GRAMMAR_SECTION = "grammar"
+FOREIGN_SECTION = "foreign"
+
 #: Sibling config sections owned by protection_policy (order 048-a):
 #: ``[repair] enabled`` and the 24 ``[protection]`` switches.  The
 #: review parser accepts (but never reads) them so the SAME selected
-#: file carries both policies; the optional ``[gams]`` (order 049-a)
-#: and ``[coleslaw]`` (order 050-a) sections are parsed by their own
-#: strict parsers; any other section still refuses startup.
+#: file carries both policies; the optional ``[gams]`` (order 049-a),
+#: ``[coleslaw]`` (order 050-a), ``[grammar]`` and ``[foreign]``
+#: (order 051-a) sections are parsed by their own strict parsers; any
+#: other section still refuses startup.
 FOREIGN_SECTIONS: frozenset[str] = frozenset(
-    {"repair", "protection", GAMS_SECTION, "coleslaw"}
+    {
+        "repair",
+        "protection",
+        GAMS_SECTION,
+        "coleslaw",
+        GRAMMAR_SECTION,
+        FOREIGN_SECTION,
+    }
 )
 
 GAMS_API_KEY_ENV = "GAMS_API_KEY"
@@ -133,6 +178,32 @@ COLESLAW_KNOWN_FIELDS: frozenset[str] = frozenset(
 DEFAULT_COLESLAW_ENABLED = False
 DEFAULT_COLESLAW_INDEX_PATH = ""
 
+GRAMMAR_ENABLED_FIELD = "enabled"
+GRAMMAR_KNOWN_FIELDS: frozenset[str] = frozenset({GRAMMAR_ENABLED_FIELD})
+DEFAULT_GRAMMAR_ENABLED = False
+
+FOREIGN_ENABLED_FIELD = "enabled"
+FOREIGN_HUNSPELL_FIELD = "hunspell_path"
+FOREIGN_HR_AFF_FIELD = "hr_aff_path"
+FOREIGN_HR_DIC_FIELD = "hr_dic_path"
+FOREIGN_SL_AFF_FIELD = "sl_aff_path"
+FOREIGN_SL_DIC_FIELD = "sl_dic_path"
+FOREIGN_AP_BIN_FIELD = "apertium_bin_dir"
+FOREIGN_AP_DATA_FIELD = "apertium_data_dir"
+FOREIGN_KNOWN_FIELDS: frozenset[str] = frozenset(
+    {
+        FOREIGN_ENABLED_FIELD,
+        FOREIGN_HUNSPELL_FIELD,
+        FOREIGN_HR_AFF_FIELD,
+        FOREIGN_HR_DIC_FIELD,
+        FOREIGN_SL_AFF_FIELD,
+        FOREIGN_SL_DIC_FIELD,
+        FOREIGN_AP_BIN_FIELD,
+        FOREIGN_AP_DATA_FIELD,
+    }
+)
+DEFAULT_FOREIGN_ENABLED = False
+
 #: Closed vocabulary of the exact ``[review]`` fields (order 040-a, R4).
 INT_FIELDS: tuple[str, ...] = (
     "characters_per_call",
@@ -142,6 +213,7 @@ INT_FIELDS: tuple[str, ...] = (
     "max_output_tokens",
     "max_request_bytes",
     "max_response_bytes",
+    "review_max_concurrency",
 )
 TIMEOUT_FIELD = "timeout_seconds"
 EFFORT_FIELD = "reasoning_effort"
@@ -193,6 +265,17 @@ DEFAULT_REASONING_EFFORT = "low"
 # is explicit false; operators opt back into strict corpus verification
 # with explicit true.  No guard or acceptance logic changed.
 DEFAULT_POST_LLM_VERIFICATION = False
+#: Process-wide external reviewer concurrency (order 051-a, R4): the
+#: shipped default 1 keeps the historical strictly-sequential
+#: behavior; an operator setting 2 (for example for the Titan pool)
+#: permits at most two simultaneous external reviewer requests across
+#: all client requests and both review routes.
+DEFAULT_REVIEW_MAX_CONCURRENCY = 1
+#: Bounded subprocess limits for the opt-in foreign-word tools
+#: (order 051-a, R2/R3): one isolated word per call, bounded stdout,
+#: hard timeout - no shell, no argument list beyond the single word.
+FOREIGN_TOOL_TIMEOUT_SECONDS = 10.0
+FOREIGN_TOOL_MAX_OUTPUT_BYTES = 65_536
 
 
 #: Bounded strict instruction-file load (order 047-a); the fixed
@@ -337,6 +420,10 @@ class ReviewPolicy:
     # stays compatible.
     prompt_file: str | None = None
     prompt_text: str = field(default_factory=_default_prompt_text)
+    # Final appended field (order 051-a, R4): the process-wide bound
+    # on simultaneous external reviewer requests (positive int,
+    # default 1 = the historical strictly-sequential behavior).
+    review_max_concurrency: int = DEFAULT_REVIEW_MAX_CONCURRENCY
 
     def review_call_allowance(self, codepoints: int) -> int:
         """B = ceil(N / characters_per_call) for the ORIGINAL completed
@@ -378,6 +465,7 @@ _DEFAULTS: dict[str, Any] = {
     "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
     "reasoning_effort": DEFAULT_REASONING_EFFORT,
     "post_llm_verification": DEFAULT_POST_LLM_VERIFICATION,
+    "review_max_concurrency": DEFAULT_REVIEW_MAX_CONCURRENCY,
 }
 
 
@@ -475,7 +563,8 @@ def parse_review_policy_document(
             # section name is never echoed; only the allowed names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, coleslaw, repair and protection tables are allowed",
+                "only the review, gams, coleslaw, grammar, foreign, repair"
+                " and protection tables are allowed",
             )
     review = document.get(REVIEW_SECTION)
     if review is None:
@@ -908,3 +997,308 @@ def validate_coleslaw_selection(
             "wrong type",
             f"[{COLESLAW_SECTION}]{COLESLAW_INDEX_PATH_FIELD} must name an explicit index file",
         )
+
+
+# ---------------------------------------------------------------------------
+# Optional COLESLAW grammar route selection (order 051-a, R2)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GrammarPolicy:
+    """Optional demonstrated COLESLAW grammar-route selection
+    (order 051-a, R2).
+
+    ``enabled`` is an exact bool defaulting to false (older files
+    without the ``[grammar]`` section stay disabled and never run the
+    grammar constructions).  When enabled,
+    :func:`validate_grammar_selection` enforces the GaMS dependency and
+    the enabled COLESLAW dependency (the route reads ONLY the index v2
+    distributions and pattern frequencies and every option rides the
+    opt-in GaMS ``moznosti`` array); the index version requirement is
+    enforced by the reader's schema validation at the normal entry
+    point (clear startup failure on an index without the v2 tables).
+    """
+
+    enabled: bool = DEFAULT_GRAMMAR_ENABLED
+
+
+def parse_grammar_policy_document(document: Any) -> GrammarPolicy:
+    """Strictly parse the optional ``[grammar]`` table (order 051-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    one documented key only: ``enabled`` is an exact bool.  Unknown
+    keys, a non-table section and wrong types refuse startup with fixed
+    content-free labels.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    grammar = document.get(GRAMMAR_SECTION)
+    if grammar is None:
+        return GrammarPolicy()
+    if not isinstance(grammar, dict):
+        raise _fail("wrong type", f"[{GRAMMAR_SECTION}] must be a table")
+    for key in grammar:
+        if key not in GRAMMAR_KNOWN_FIELDS:
+            raise _fail(
+                "unknown key",
+                f"[{GRAMMAR_SECTION}] accepts only the documented grammar keys",
+            )
+    enabled = DEFAULT_GRAMMAR_ENABLED
+    if GRAMMAR_ENABLED_FIELD in grammar:
+        enabled = _validate_bool(
+            GRAMMAR_SECTION, GRAMMAR_ENABLED_FIELD, grammar[GRAMMAR_ENABLED_FIELD]
+        )
+    return GrammarPolicy(enabled=enabled)
+
+
+def load_grammar_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> GrammarPolicy:
+    """Load the optional grammar selection from the SAME selected file
+    snapshot as the review, protection, GaMS and COLESLAW parsers
+    (order 051-a, R2): ``document`` carries the one decoded table;
+    discovery is identical to the review policy.  Missing
+    file/section is the disabled default; malformed content refuses
+    with a fixed content-free label before any listener/model/corpus
+    work.
+    """
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_grammar_policy_document(document)
+
+
+def validate_grammar_selection(
+    grammar: GrammarPolicy, gams: GamsPolicy, coleslaw: ColeslawPolicy
+) -> None:
+    """Enforce the enabled-grammar content rules (order 051-a, R2/R3).
+
+    Called before any bind at the normal entry point.  While disabled
+    the value is inert.  Enabled requires BOTH the GaMS reviewer and
+    the COLESLAW index to be enabled (the route only adds detection
+    suspicion and same-lemma attested options for the opt-in GaMS
+    ``moznosti`` array and never the built-in Qwen flow).  The index
+    file itself is opened and schema-validated by the caller before
+    bind; the v2 requirement is enforced there.  Fixed content-free
+    refusal; no fallback exists.
+    """
+    if not grammar.enabled:
+        return
+    if not gams.enabled:
+        raise _fail(
+            "missing gams",
+            f"[{GRAMMAR_SECTION}]{GRAMMAR_ENABLED_FIELD} requires "
+            f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} = true",
+        )
+    if not coleslaw.enabled:
+        raise _fail(
+            "missing coleslaw",
+            f"[{GRAMMAR_SECTION}]{GRAMMAR_ENABLED_FIELD} requires "
+            f"[{COLESLAW_SECTION}]{COLESLAW_ENABLED_FIELD} = true",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Optional COLESLAW foreign-word route selection (order 051-a, R2)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ForeignPolicy:
+    """Optional demonstrated spelling-gate plus Hunspell/Apertium
+    foreign-word route selection (order 051-a, R2).
+
+    ``enabled`` is an exact bool defaulting to false (older files stay
+    disabled and never run the foreign route).  The seven path fields
+    default to the empty string: the explicit tool/data resources are
+    operator-provided and are validated (existing regular files,
+    existing directories) only while enabled by
+    :func:`validate_foreign_selection` - a missing resource is a clear
+    startup failure, never a silent fallback.  The tools are invoked
+    only through bounded local subprocesses (argv array, bounded
+    stdout, hard timeout, never a shell).
+    """
+
+    enabled: bool = DEFAULT_FOREIGN_ENABLED
+    hunspell_path: str = ""
+    hr_aff_path: str = ""
+    hr_dic_path: str = ""
+    sl_aff_path: str = ""
+    sl_dic_path: str = ""
+    apertium_bin_dir: str = ""
+    apertium_data_dir: str = ""
+
+
+def parse_foreign_policy_document(document: Any) -> ForeignPolicy:
+    """Strictly parse the optional ``[foreign]`` table (order 051-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    eight documented keys only: ``enabled`` is an exact bool and every
+    path key is an exact string (blank allowed while disabled).
+    Unknown keys, a non-table section and wrong types refuse startup
+    with fixed content-free labels, never echoing a value.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    foreign = document.get(FOREIGN_SECTION)
+    if foreign is None:
+        return ForeignPolicy()
+    if not isinstance(foreign, dict):
+        raise _fail("wrong type", f"[{FOREIGN_SECTION}] must be a table")
+    for key in foreign:
+        if key not in FOREIGN_KNOWN_FIELDS:
+            raise _fail(
+                "unknown key",
+                f"[{FOREIGN_SECTION}] accepts only the documented foreign keys",
+            )
+    enabled = DEFAULT_FOREIGN_ENABLED
+    paths: dict[str, str] = {}
+    for key in FOREIGN_KNOWN_FIELDS:
+        if key == FOREIGN_ENABLED_FIELD:
+            continue
+        if key in foreign:
+            if type(foreign[key]) is not str:
+                raise _fail(
+                    "wrong type", f"[{FOREIGN_SECTION}]{key} must be a string"
+                )
+            paths[key] = foreign[key]
+    if FOREIGN_ENABLED_FIELD in foreign:
+        enabled = _validate_bool(
+            FOREIGN_SECTION, FOREIGN_ENABLED_FIELD, foreign[FOREIGN_ENABLED_FIELD]
+        )
+    return ForeignPolicy(enabled=enabled, **paths)
+
+
+def load_foreign_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> ForeignPolicy:
+    """Load the optional foreign selection from the SAME selected file
+    snapshot as the review, protection, GaMS, COLESLAW and grammar
+    parsers (order 051-a, R2): ``document`` carries the one decoded
+    table; discovery is identical to the review policy.  Missing
+    file/section is the disabled default; malformed content refuses
+    with a fixed content-free label before any listener/model/corpus
+    work.
+    """
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_foreign_policy_document(document)
+
+
+def _validate_foreign_path(
+    section: str, key: str, value: str, *, directory: bool
+) -> None:
+    """Validate one explicit foreign tool/data path (order 051-a, R3):
+    a nonblank value must name an existing regular file (or existing
+    directory for the two ``*_dir`` keys).  Missing/unreadable is a
+    clear startup refusal; the path is never echoed."""
+    import stat as _stat
+
+    if not value.strip():
+        raise _fail(
+            "wrong type",
+            f"[{section}]{key} must name an explicit path when enabled",
+        )
+    try:
+        info = Path(value).lstat()
+    except OSError:
+        raise _fail(
+            "missing file",
+            f"[{section}]{key} must name an existing path",
+        ) from None
+    if directory:
+        if not _stat.S_ISDIR(info.st_mode) or _stat.S_ISLNK(info.st_mode):
+            raise _fail(
+                "wrong type",
+                f"[{section}]{key} must name an existing directory",
+            )
+    else:
+        if not _stat.S_ISREG(info.st_mode) or _stat.S_ISLNK(info.st_mode):
+            raise _fail(
+                "wrong type",
+                f"[{section}]{key} must name an existing regular file",
+            )
+
+
+def _validate_foreign_pair(aff_path: str, dic_path: str) -> None:
+    """Validate one Hunspell operator pair (order 051-b, R1): the
+    ``.aff`` and ``.dic`` files must be COLOCATED (one directory)
+    under a COMMON STEM - the real Hunspell dictionary selector is
+    that stem, and Hunspell 1.7.x rejects a selector that carries
+    the ``.dic`` extension.  An incompatible pair is a clear startup
+    refusal; neither path is echoed."""
+    aff = Path(aff_path)
+    dic = Path(dic_path)
+    if aff.suffix != ".aff" or dic.suffix != ".dic":
+        raise _fail(
+            "incompatible pair",
+            f"[{FOREIGN_SECTION}] each aff/dic pair must name the "
+            f"colocated '<stem>.aff' and '<stem>.dic' files",
+        )
+    if aff.parent != dic.parent or aff.stem != dic.stem:
+        raise _fail(
+            "incompatible pair",
+            f"[{FOREIGN_SECTION}] each aff/dic pair must share one "
+            f"colocated common stem",
+        )
+
+
+def validate_foreign_selection(
+    foreign: ForeignPolicy, gams: GamsPolicy, coleslaw: ColeslawPolicy
+) -> None:
+    """Enforce the enabled-foreign content rules (order 051-a, R2/R3).
+
+    Called before any bind at the normal entry point.  While disabled
+    the path values are inert.  Enabled requires BOTH the GaMS
+    reviewer and the COLESLAW index to be enabled (the route only adds
+    detection suspicion and attested/translated single-word options
+    for the opt-in GaMS ``moznosti`` array), plus every explicit
+    tool/data path naming an existing resource - a missing resource
+    fails startup clearly; an operational tool failure at runtime
+    preserves the completed original.  Fixed content-free refusal; no
+    fallback exists.
+
+    Order 051-b, R1: while enabled the two Hunspell pairs must be
+    COLOCATED common stems (``<stem>.aff`` next to ``<stem>.dic``);
+    the runtime dictionary selector is derived from that validated
+    pair, and an incompatible pair refuses startup.
+    """
+    if not foreign.enabled:
+        return
+    if not gams.enabled:
+        raise _fail(
+            "missing gams",
+            f"[{FOREIGN_SECTION}]{FOREIGN_ENABLED_FIELD} requires "
+            f"[{GAMS_SECTION}]{GAMS_ENABLED_FIELD} = true",
+        )
+    if not coleslaw.enabled:
+        raise _fail(
+            "missing coleslaw",
+            f"[{FOREIGN_SECTION}]{FOREIGN_ENABLED_FIELD} requires "
+            f"[{COLESLAW_SECTION}]{COLESLAW_ENABLED_FIELD} = true",
+        )
+    for key, value in (
+        (FOREIGN_HUNSPELL_FIELD, foreign.hunspell_path),
+        (FOREIGN_HR_AFF_FIELD, foreign.hr_aff_path),
+        (FOREIGN_HR_DIC_FIELD, foreign.hr_dic_path),
+        (FOREIGN_SL_AFF_FIELD, foreign.sl_aff_path),
+        (FOREIGN_SL_DIC_FIELD, foreign.sl_dic_path),
+    ):
+        _validate_foreign_path(FOREIGN_SECTION, key, value, directory=False)
+    for key, value in (
+        (FOREIGN_AP_BIN_FIELD, foreign.apertium_bin_dir),
+        (FOREIGN_AP_DATA_FIELD, foreign.apertium_data_dir),
+    ):
+        _validate_foreign_path(FOREIGN_SECTION, key, value, directory=True)
+    # Order 051-b, R1: colocated common-stem pairs (the real Hunspell
+    # selector is the stem; a '.dic'-suffixed selector is rejected by
+    # the tool itself).
+    for aff, dic in (
+        (foreign.hr_aff_path, foreign.hr_dic_path),
+        (foreign.sl_aff_path, foreign.sl_dic_path),
+    ):
+        _validate_foreign_pair(aff, dic)

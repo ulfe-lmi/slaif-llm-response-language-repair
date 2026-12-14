@@ -15,6 +15,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -55,6 +56,17 @@ from config import (
 )
 from detector import Candidate, tokenize
 from evidence_budget import validate_default_evidence_policy
+from foreign_detection import (
+    ForeignRoute,
+    ForeignToolError,
+    foreign_candidates,
+    rederive_foreign,
+)
+from grammar_detection import (
+    GrammarLookupError,
+    grammar_candidates,
+    rederive_grammar,
+)
 from pandoc_protection import (
     PandocSpec,
     PandocStartupError,
@@ -78,6 +90,7 @@ from responses_contract import (
     validate_completed_envelope,
     validate_request,
 )
+from review_concurrency import SlotLimitedReviewer, wrap_reviewer
 from review_policy import (
     DEFAULT_POLICY,
     GAMS_API_KEY_ENV,
@@ -87,9 +100,13 @@ from review_policy import (
     load_gams_policy,
     load_review_policy,
     parse_coleslaw_policy_document,
+    parse_foreign_policy_document,
+    parse_grammar_policy_document,
     parse_review_policy_document,
     validate_coleslaw_selection,
+    validate_foreign_selection,
     validate_gams_selection,
+    validate_grammar_selection,
     validate_reviewer_timeout,
 )
 from runtime_acceptance import accept
@@ -123,6 +140,22 @@ class Reviewer(Protocol):
     def review_batch(
         self, sentence: str, targets: tuple[BatchTarget, ...]
     ) -> BatchResult: ...
+
+class _BatchDispatchError(Exception):
+    """The failed per-exchange outcome of one concurrent review-batch
+    dispatch (order 051-a, R4).
+
+    Carries the original dispatch exception plus the ACTUAL attempt
+    delta measured inside the dispatching worker around THIS exchange
+    only, so concurrent exchanges of the same request can never be
+    attributed to each other (a shared request-wide counter read by
+    the coordinator after the fact would double-count)."""
+
+    def __init__(self, calls: int, original: BaseException) -> None:
+        super().__init__(str(original))
+        self.calls = calls
+        self.original = original
+
 
 
 def _split_sse(raw: bytes) -> list[tuple[str, str]]:
@@ -1097,6 +1130,21 @@ class RepairEngine:
     # lookup failure is the same fail-closed evidence boundary as an
     # early RuntimeCorpus error.
     coleslaw: object | None = None
+    # Optional COLESLAW grammar route (order 051-a, R2): the validated
+    # read-only v2 index opened ONCE at the normal entry point on the
+    # enabled [grammar] route, used for the bounded demonstrated
+    # six-construction pass (same-lemma ranked options, comma veto,
+    # recheck).  None on every non-grammar construction keeps the
+    # detector call and the detection phase byte-identical.  Operational
+    # lookup failure is the same fail-closed evidence boundary as an
+    # early RuntimeCorpus error.
+    grammar: object | None = None
+    # Optional COLESLAW foreign-word route (order 051-a, R2): the
+    # enabled route context (v2 index plus the startup-validated
+    # operator Hunspell/Apertium tools) on the [foreign] route only;
+    # None keeps the detection phase byte-identical.  Operational tool
+    # failure is the same fail-closed evidence boundary.
+    foreign: object | None = None
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1509,6 +1557,38 @@ class RepairEngine:
                 detect_kwargs: dict[str, object] = {}
                 if self.coleslaw is not None:
                     detect_kwargs["coleslaw"] = self.coleslaw
+                # Order 051-a, R2: the opt-in demonstrated domain routes
+                # (grammar constructions, foreign-word route) run over
+                # the SAME immutable original and protection proof and
+                # merge into the unchanged deterministic selection; the
+                # default (both routes disabled) keeps the historical
+                # detect call byte-identical.
+                if self.grammar is not None or self.foreign is not None:
+                    from detector import tokenize as _tokenize
+
+                    _domain_tokens = _tokenize(text, intervals)
+                    domain_candidates: list = []
+                    if self.grammar is not None:
+                        domain_candidates.extend(
+                            grammar_candidates(
+                                text,
+                                _domain_tokens,
+                                intervals,
+                                self.grammar,
+                                self.protection,
+                            )
+                        )
+                    if self.foreign is not None:
+                        domain_candidates.extend(
+                            foreign_candidates(
+                                text,
+                                _domain_tokens,
+                                intervals,
+                                self.foreign,
+                                self.protection,
+                            )
+                        )
+                    detect_kwargs["domain_candidates"] = domain_candidates
                 candidates = detect(
                     text,
                     corpus,
@@ -1524,11 +1604,16 @@ class RepairEngine:
                 return self._fail_closed_evidence(
                     text, raw_started, exc.reason, "early"
                 )
-            except ColeslawLookupError as exc:
-                # Operational COLESLAW lookup failure (order 050-a, R3):
-                # the same early fail-closed boundary - exact completed
-                # original with zero edits and zero review calls, fixed
-                # content-free label, no exception content echoed.
+            except (
+                ColeslawLookupError,
+                GrammarLookupError,
+                ForeignToolError,
+            ) as exc:
+                # Operational domain-index/tool lookup failure (order
+                # 050-a R3 / 051-a R3): the same early fail-closed
+                # boundary - exact completed original with zero edits
+                # and zero review calls, fixed content-free label, no
+                # exception content echoed.
                 return self._fail_closed_evidence(
                     text, raw_started, exc.reason, "early"
                 )
@@ -1758,127 +1843,333 @@ class RepairEngine:
                         )
 
                     batch_started = time.monotonic()
+                    # Order 051-a, R4: once the process-wide slot is
+                    # gained (wrapped reviewer), the CURRENT thread
+                    # re-checks this request's cancellation before
+                    # any transport dispatch; a raised check releases
+                    # the slot in the wrapper's finally.  The binding
+                    # is thread-local: the concurrent workers each
+                    # bind their own thread around their own call.
+                    reviewer = self.reviewer
+                    slot_reviewer = (
+                        reviewer
+                        if isinstance(reviewer, SlotLimitedReviewer)
+                        else None
+                    )
+                    if slot_reviewer is not None:
+                        slot_reviewer.set_pre_dispatch_check(
+                            self._raise_if_cancelled
+                        )
+
                     try:
-                        for batch in batches:
-                            # Phase-boundary cancellation check before
-                            # each dispatch (order 030-a, R4): a
-                            # cancelled request starts no new reviewer
-                            # work.
+                        if (
+                            len(batches) > 1
+                            and policy.review_max_concurrency > 1
+                        ):
+                            # Order 051-a, R4: the independent targets of ONE completed
+                            # answer share the configured process-wide reviewer slots
+                            # (the wrapped reviewer holds one slot per in-flight owned
+                            # exchange, across client requests AND both review routes);
+                            # the response-local worker pool additionally bounds this
+                            # answer, records are reassembled in ORIGINAL submission
+                            # order, a cancelled request starts no new dispatch and
+                            # pending work is dropped, and every dispatched batch
+                            # (including those after the first failure) completes and
+                            # is accounted at its real cost.
                             self._raise_if_cancelled()
-                            attempts_before = (
-                                self._scope.review_dispatch_attempts()
-                                if self._scope is not None
-                                else 0
-                            )
-                            record: dict[str, object] = {
-                                "calls": 0,
-                                "targets": len(batch),
-                                "outcome": "skipped",
-                                "reason": None,
-                                # Request-local default: explicit unknown
-                                # until this batch produces validated
-                                # usage; never a zero, never carried over.
-                                "usage": "unknown",
-                            }
-                            try:
-                                batch_result = self.reviewer.review_batch(
-                                    text, batch
+
+                            def _dispatch_worker(
+                                index: int, batch: tuple[BatchTarget, ...]
+                            ) -> tuple[BatchResult, int]:
+                                # Per-batch phase-boundary cancellation check (order
+                                # 030-a, R4); the wrapped reviewer re-checks once the
+                                # process-wide slot is gained, before any transport
+                                # dispatch (this worker's own thread binding).
+                                self._raise_if_cancelled()
+                                scope = self._scope
+                                # Per-exchange attribution (order 051-a,
+                                # R4): the CURRENT thread's ledger count
+                                # only - this exchange marks on this
+                                # thread, and a request-wide delta read
+                                # late would attribute concurrent
+                                # attempts to the wrong batch.
+                                before = (
+                                    scope.review_dispatch_attempts_current_thread()
+                                    if scope is not None
+                                    else 0
                                 )
-                            except request_lifecycle.RequestCancelled:
-                                # A dedicated cancellation during the
-                                # owned exchange escapes to the handler
-                                # (order 030-a, requirements 4 and 6);
-                                # it is never a trusted failure label.
-                                raise
-                            except Exception as exc:
-                                # Only the closed vocabulary of fixed
-                                # labels is trusted; anything else maps
-                                # to REVIEW_FAILED so untrusted exception
-                                # content never reaches traces. (type
-                                # guard first: an unhashable reason must
-                                # not raise inside this fallback path.)
-                                reason = getattr(exc, "reason", None)
-                                if (
-                                    type(reason) is not str
-                                    or reason not in BOUND_REVIEW_REASONS
-                                ):
-                                    reason = REASON_FAILED
-                                record["outcome"] = "failed"
-                                record["reason"] = reason
-                                record["calls"] = _dispatch_calls(
-                                    attempts_before, reason
+                                reviewer = self.reviewer
+                                slot_reviewer = (
+                                    reviewer if isinstance(reviewer, SlotLimitedReviewer) else None
                                 )
-                                review_batches.append(record)
-                                # Any batch failure stops later batches
-                                # and discards uncommitted proposals:
-                                # the completed original is delivered
-                                # (order 040-a, R5).  The aggregate usage
-                                # is explicitly unknown from here on -
-                                # never partial-as-total and never zero,
-                                # and a failure before another dispatch
-                                # adds no fake attempt/token cost.
-                                aligned = None
-                                proposals.clear()
-                                # A DISPATCHED failure (an actual attempt
-                                # without a completed result) makes the
-                                # aggregate sticky unknown - never
-                                # partial-as-total and never zero; a
-                                # PRE-DISPATCH failure is not an attempt
-                                # (no fake attempt or token cost) and
-                                # leaves any completed known aggregate
-                                # for the earlier attempted call intact
-                                # (order 040-a, R6).
-                                if record["calls"]:
-                                    self._review_usage_sticky_unknown = True
-                                    self._review_usage = None
-                                review_batch["outcome"] = "failed"
-                                review_batch["reason"] = reason
-                                break
-                            else:
-                                record["outcome"] = "ok"
-                                record["calls"] = _dispatch_calls(
-                                    attempts_before, None
-                                )
-                                # One completed result (order 040-a, R6):
-                                # counted whether or not its envelope
-                                # usage is validated.
-                                self._review_completed_calls += 1
-                                # Actual reviewer usage, separately from
-                                # main usage.  A dispatched batch without
-                                # validated usage makes the aggregate
-                                # sticky unknown - never partial-as-total,
-                                # never reverted to known by a later
-                                # batch.
-                                if batch_result.usage is not None:
-                                    record["usage"] = {
-                                        "input_tokens": (
-                                            batch_result.usage.input_tokens
-                                        ),
-                                        "output_tokens": (
-                                            batch_result.usage.output_tokens
-                                        ),
-                                        "total_tokens": (
-                                            batch_result.usage.total_tokens
-                                        ),
-                                    }
-                                    aggregate = self._review_usage
-                                    if aggregate is not None:
-                                        self._review_usage = BatchUsage(
-                                            aggregate.input_tokens
-                                            + batch_result.usage.input_tokens,
-                                            aggregate.output_tokens
-                                            + batch_result.usage.output_tokens,
-                                            aggregate.total_tokens
-                                            + batch_result.usage.total_tokens,
-                                        )
-                                    else:
-                                        self._review_usage = batch_result.usage
+                                if slot_reviewer is not None:
+                                    slot_reviewer.set_pre_dispatch_check(self._raise_if_cancelled)
+                                try:
+                                    try:
+                                        result = reviewer.review_batch(text, batch)
+                                    except request_lifecycle.RequestCancelled:
+                                        # Dedicated cancellation escapes to the handler
+                                        # exactly as on the sequential path; it is never a
+                                        # trusted failure label.
+                                        raise
+                                    except Exception as exc:
+                                        # Per-exchange attribution (order 051-a, R4): the
+                                        # delta is measured HERE around this exchange only
+                                        # - a shared request-wide counter read later would
+                                        # attribute concurrent attempts to multiple batches.
+                                        if scope is not None:
+                                            calls = scope.review_dispatch_attempts() - before
+                                        else:
+                                            reason = getattr(exc, "reason", None)
+                                            calls = (
+                                                0
+                                                if type(reason) is str
+                                                and reason in (
+                                                    REASON_PROMPT_OVERSIZE,
+                                                    REASON_REQUEST_OVERSIZE,
+                                                )
+                                                else 1
+                                            )
+                                        raise _BatchDispatchError(calls, exc) from exc
+                                finally:
+                                    if slot_reviewer is not None:
+                                        slot_reviewer.set_pre_dispatch_check(None)
+                                if scope is not None:
+                                    calls = (
+                                        scope.review_dispatch_attempts_current_thread()
+                                        - before
+                                    )
                                 else:
-                                    self._review_usage_sticky_unknown = True
-                                    self._review_usage = None
-                                proposals.update(batch_result.proposals)
-                                review_batches.append(record)
+                                    calls = 1
+                                return result, calls
+
+                            executor = ThreadPoolExecutor(
+                                max_workers=min(policy.review_max_concurrency, len(batches)),
+                                thread_name_prefix="review-batch",
+                            )
+                            futures: list[Future[tuple[BatchResult, int]]] = [
+                                executor.submit(_dispatch_worker, index, batch)
+                                for index, batch in enumerate(batches)
+                            ]
+                            first_failure: str | None = None
+                            try:
+                                for index, future in enumerate(futures):
+                                    record: dict[str, object] = {
+                                        "calls": 0,
+                                        "targets": len(batches[index]),
+                                        "outcome": "skipped",
+                                        "reason": None,
+                                        # Request-local default: explicit unknown until
+                                        # this batch produces validated usage.
+                                        "usage": "unknown",
+                                    }
+                                    try:
+                                        batch_result, calls = future.result()
+                                    except request_lifecycle.RequestCancelled:
+                                        # Dedicated cancellation: pending workers are
+                                        # dropped and the exception escapes to the
+                                        # handler exactly as on the sequential path.
+                                        for pending in futures:
+                                            pending.cancel()
+                                        executor.shutdown(wait=False, cancel_futures=True)
+                                        raise
+                                    except _BatchDispatchError as outcome:
+                                        # Closed vocabulary only; an untrusted reason maps
+                                        # to REVIEW_FAILED (type guard first: an unhashable
+                                        # reason must not raise inside this fallback path).
+                                        reason = getattr(outcome.original, "reason", None)
+                                        if (
+                                            type(reason) is not str
+                                            or reason not in BOUND_REVIEW_REASONS
+                                        ):
+                                            reason = REASON_FAILED
+                                        record["outcome"] = "failed"
+                                        record["reason"] = reason
+                                        record["calls"] = outcome.calls
+                                        review_batches.append(record)
+                                        # A dispatched failure makes the aggregate sticky
+                                        # unknown - never partial-as-total and never zero
+                                        # (order 040-a, R6).
+                                        if outcome.calls:
+                                            self._review_usage_sticky_unknown = True
+                                            self._review_usage = None
+                                        if first_failure is None:
+                                            # The FIRST failed batch in original order
+                                            # labels the response and discards uncommitted
+                                            # proposals; already-dispatched later batches
+                                            # still complete and are accounted honestly.
+                                            first_failure = reason
+                                            aligned = None
+                                            proposals.clear()
+                                            review_batch["outcome"] = "failed"
+                                            review_batch["reason"] = reason
+                                    else:
+                                        record["outcome"] = "ok"
+                                        record["calls"] = calls
+                                        # One completed result (order 040-a, R6): counted
+                                        # whether or not its envelope usage is validated.
+                                        self._review_completed_calls += 1
+                                        # Actual reviewer usage, separately from main
+                                        # usage.
+                                        if batch_result.usage is not None:
+                                            record["usage"] = {
+                                                "input_tokens": (
+                                                    batch_result.usage.input_tokens
+                                                ),
+                                                "output_tokens": (
+                                                    batch_result.usage.output_tokens
+                                                ),
+                                                "total_tokens": (
+                                                    batch_result.usage.total_tokens
+                                                ),
+                                            }
+                                            aggregate = self._review_usage
+                                            if aggregate is not None:
+                                                self._review_usage = BatchUsage(
+                                                    aggregate.input_tokens
+                                                    + batch_result.usage.input_tokens,
+                                                    aggregate.output_tokens
+                                                    + batch_result.usage.output_tokens,
+                                                    aggregate.total_tokens
+                                                    + batch_result.usage.total_tokens,
+                                                )
+                                            else:
+                                                self._review_usage = batch_result.usage
+                                        else:
+                                            self._review_usage_sticky_unknown = True
+                                            self._review_usage = None
+                                        if first_failure is None:
+                                            proposals.update(batch_result.proposals)
+                                        review_batches.append(record)
+                            finally:
+                                # In-flight owned exchanges keep their bounded deadlines;
+                                # pending work is already dropped on cancellation.
+                                executor.shutdown(wait=True)
+
+                        else:
+                            for batch in batches:
+                                # Phase-boundary cancellation check before
+                                # each dispatch (order 030-a, R4): a
+                                # cancelled request starts no new reviewer
+                                # work.
+                                self._raise_if_cancelled()
+                                attempts_before = (
+                                    self._scope.review_dispatch_attempts()
+                                    if self._scope is not None
+                                    else 0
+                                )
+                                record: dict[str, object] = {
+                                    "calls": 0,
+                                    "targets": len(batch),
+                                    "outcome": "skipped",
+                                    "reason": None,
+                                    # Request-local default: explicit unknown
+                                    # until this batch produces validated
+                                    # usage; never a zero, never carried over.
+                                    "usage": "unknown",
+                                }
+                                try:
+                                    batch_result = self.reviewer.review_batch(
+                                        text, batch
+                                    )
+                                except request_lifecycle.RequestCancelled:
+                                    # A dedicated cancellation during the
+                                    # owned exchange escapes to the handler
+                                    # (order 030-a, requirements 4 and 6);
+                                    # it is never a trusted failure label.
+                                    raise
+                                except Exception as exc:
+                                    # Only the closed vocabulary of fixed
+                                    # labels is trusted; anything else maps
+                                    # to REVIEW_FAILED so untrusted exception
+                                    # content never reaches traces. (type
+                                    # guard first: an unhashable reason must
+                                    # not raise inside this fallback path.)
+                                    reason = getattr(exc, "reason", None)
+                                    if (
+                                        type(reason) is not str
+                                        or reason not in BOUND_REVIEW_REASONS
+                                    ):
+                                        reason = REASON_FAILED
+                                    record["outcome"] = "failed"
+                                    record["reason"] = reason
+                                    record["calls"] = _dispatch_calls(
+                                        attempts_before, reason
+                                    )
+                                    review_batches.append(record)
+                                    # Any batch failure stops later batches
+                                    # and discards uncommitted proposals:
+                                    # the completed original is delivered
+                                    # (order 040-a, R5).  The aggregate usage
+                                    # is explicitly unknown from here on -
+                                    # never partial-as-total and never zero,
+                                    # and a failure before another dispatch
+                                    # adds no fake attempt/token cost.
+                                    aligned = None
+                                    proposals.clear()
+                                    # A DISPATCHED failure (an actual attempt
+                                    # without a completed result) makes the
+                                    # aggregate sticky unknown - never
+                                    # partial-as-total and never zero; a
+                                    # PRE-DISPATCH failure is not an attempt
+                                    # (no fake attempt or token cost) and
+                                    # leaves any completed known aggregate
+                                    # for the earlier attempted call intact
+                                    # (order 040-a, R6).
+                                    if record["calls"]:
+                                        self._review_usage_sticky_unknown = True
+                                        self._review_usage = None
+                                    review_batch["outcome"] = "failed"
+                                    review_batch["reason"] = reason
+                                    break
+                                else:
+                                    record["outcome"] = "ok"
+                                    record["calls"] = _dispatch_calls(
+                                        attempts_before, None
+                                    )
+                                    # One completed result (order 040-a, R6):
+                                    # counted whether or not its envelope
+                                    # usage is validated.
+                                    self._review_completed_calls += 1
+                                    # Actual reviewer usage, separately from
+                                    # main usage.  A dispatched batch without
+                                    # validated usage makes the aggregate
+                                    # sticky unknown - never partial-as-total,
+                                    # never reverted to known by a later
+                                    # batch.
+                                    if batch_result.usage is not None:
+                                        record["usage"] = {
+                                            "input_tokens": (
+                                                batch_result.usage.input_tokens
+                                            ),
+                                            "output_tokens": (
+                                                batch_result.usage.output_tokens
+                                            ),
+                                            "total_tokens": (
+                                                batch_result.usage.total_tokens
+                                            ),
+                                        }
+                                        aggregate = self._review_usage
+                                        if aggregate is not None:
+                                            self._review_usage = BatchUsage(
+                                                aggregate.input_tokens
+                                                + batch_result.usage.input_tokens,
+                                                aggregate.output_tokens
+                                                + batch_result.usage.output_tokens,
+                                                aggregate.total_tokens
+                                                + batch_result.usage.total_tokens,
+                                            )
+                                        else:
+                                            self._review_usage = batch_result.usage
+                                    else:
+                                        self._review_usage_sticky_unknown = True
+                                        self._review_usage = None
+                                    proposals.update(batch_result.proposals)
+                                    review_batches.append(record)
                     finally:
+                        if slot_reviewer is not None:
+                            slot_reviewer.set_pre_dispatch_check(None)
+
                         reviewer_seconds = time.monotonic() - batch_started
                     # The aggregate call count is the actual
                     # attempted-dispatch ledger across all batches
@@ -2026,6 +2317,27 @@ class RepairEngine:
                 )
                 if acceptance["accepted"] and isinstance(acceptance["replacement"], str):
                     edits.append((candidate.start, candidate.end, acceptance["replacement"]))
+                    # Order 051-a, R2: the demonstrated domain-route
+                    # recheck marks ride the record ONLY on the opt-in
+                    # grammar/foreign route (their bounded options
+                    # exactly as derived at detection time); every
+                    # non-domain edit keeps the historical record shape
+                    # (domain marks None).
+                    _domain_route = candidate.evidence.get("grammar_route")
+                    if _domain_route is None and candidate.evidence.get(
+                        "foreign_route"
+                    ) is True:
+                        _domain_route = "foreign"
+                    _domain_kwargs: dict[str, object] = {}
+                    if _domain_route is not None:
+                        _suggestions = candidate.evidence.get(
+                            "coleslaw_suggestions"
+                        )
+                        if isinstance(_suggestions, tuple) and _suggestions:
+                            _domain_kwargs = {
+                                "domain_route": _domain_route,
+                                "domain_options": _suggestions,
+                            }
                     composed_records.append(
                         composed_validation.ComposedRecord(
                             decision_index=len(decisions) - 1,
@@ -2037,6 +2349,7 @@ class RepairEngine:
                             right=item.right,
                             left_bounds=item.left_bounds,
                             right_bounds=item.right_bounds,
+                            **_domain_kwargs,
                         )
                     )
             if not late_aborted and edits:
@@ -2053,6 +2366,46 @@ class RepairEngine:
                 # failure here is the same late boundary as during
                 # per-proposal acceptance: abort the whole optional pass
                 # from the immutable original (requirement 8).
+                # Order 051-a, R2: the demonstrated recheck after
+                # interacting edits - a domain-route edit is re-validated
+                # against the options its route STILL positively derives
+                # for the exact rebased slice in the composed view (a
+                # bounded lookup, never a generative pass).
+                _domain_recheck = None
+                if any(
+                    record.domain_options is not None
+                    for record in composed_records
+                ):
+
+                    def _domain_recheck(
+                        view: str,
+                        view_intervals: list,
+                        start: int,
+                        end: int,
+                    ) -> tuple[str, ...]:
+                        record = next(
+                            r
+                            for r in composed_records
+                            if r.start == start and r.end == end
+                        )
+                        if record.domain_route == "foreign":
+                            return rederive_foreign(
+                                view,
+                                start,
+                                end,
+                                self.foreign,
+                                view_intervals,
+                                self.protection,
+                            )
+                        return rederive_grammar(
+                            view,
+                            start,
+                            end,
+                            self.grammar,
+                            view_intervals,
+                            self.protection,
+                        )
+
                 try:
                     # The SAME immutable policy switch (order 046-a)
                     # propagates to every composed revalidation: false
@@ -2066,8 +2419,16 @@ class RepairEngine:
                         intervals,
                         post_llm_verification=self.policy.post_llm_verification,
                         protection=self.protection,
+                        domain_recheck=_domain_recheck,
                     )
                 except RuntimeCorpusError as exc:
+                    late_aborted = True
+                    evidence_reason = exc.reason
+                except (GrammarLookupError, ForeignToolError) as exc:
+                    # An operational domain lookup failure at the
+                    # composed recheck is the same late boundary as a
+                    # RuntimeCorpus failure: abort the whole optional
+                    # pass from the immutable original.
                     late_aborted = True
                     evidence_reason = exc.reason
                 except composed_validation.ComposedMappingError:
@@ -3865,6 +4226,24 @@ def main() -> int:
             validate_coleslaw_selection(coleslaw, gams)
     except ReviewPolicyError as exc:
         raise SystemExit(str(exc)) from None
+    # Optional demonstrated domain-route selection (order 051-a, R2):
+    # parsed from the SAME decoded startup snapshot as the review,
+    # protection, GaMS and COLESLAW policies; disabled by default
+    # (older files without the [grammar]/[foreign] tables keep the
+    # historical behavior byte-for-byte).  Enabled routes require the
+    # GaMS reviewer and the COLESLAW index (validated EQUALLY before
+    # any bind) and, for [foreign], every explicit tool/data path
+    # naming an existing resource - a missing resource is a clear
+    # startup failure, never a silent fallback.
+    try:
+        grammar = parse_grammar_policy_document(document=config_document)
+        if grammar.enabled:
+            validate_grammar_selection(grammar, gams, coleslaw)
+        foreign = parse_foreign_policy_document(document=config_document)
+        if foreign.enabled:
+            validate_foreign_selection(foreign, gams, coleslaw)
+    except ReviewPolicyError as exc:
+        raise SystemExit(str(exc)) from None
     # The optional index is opened ONCE and schema-validated before
     # any bind (order 050-a, R3): an incompatible or missing file is a
     # clear startup failure, never a fallback, search or empty index.
@@ -3876,6 +4255,25 @@ def main() -> int:
             coleslaw_index = ColeslawIndex(Path(coleslaw.index_path))
         except ValueError as exc:
             raise SystemExit(f"coleslaw index: {exc}") from None
+    # The demonstrated domain routes read ONLY the index v2
+    # distributions (order 051-a, R2/R3): an enabled route over an
+    # index without the v2 tables is a clear startup failure, never a
+    # silent degradation at request time.
+    if (
+        (grammar.enabled or foreign.enabled)
+        and coleslaw_index is not None
+        and int(getattr(coleslaw_index, "schema_version", 1)) < 2
+    ):
+        raise SystemExit(
+            "coleslaw index: the grammar and foreign routes require"
+            " schema version 2"
+        )
+    # The enabled foreign route context: the v2 index plus the
+    # startup-validated operator tools (bounded local subprocesses
+    # only, never a shell).
+    foreign_route: ForeignRoute | None = None
+    if foreign.enabled:
+        foreign_route = ForeignRoute(index=coleslaw_index, policy=foreign)
     # Mandatory qualified-Pandoc startup check (order 013-a, requirements 2
     # and 12): executable presence, exact version and reader capability,
     # verified before the proxy accepts any traffic (before the HTTP bind).
@@ -3955,6 +4353,13 @@ def main() -> int:
             profile=os.environ.get("CONCEPT_REVIEWER_PROFILE"),
             policy=policy,
         )
+    # Order 051-a, R4: the process-wide external reviewer
+    # concurrency bound - one pool for ALL client requests and BOTH
+    # review routes through the single structural reviewer interface;
+    # the shipped default 1 keeps the historical strictly-sequential
+    # behavior.  Slots are released on error and cancellation and the
+    # deterministic application order is preserved by the engine.
+    reviewer = wrap_reviewer(reviewer, policy.review_max_concurrency)
     trace_value = os.environ.get("CONCEPT_TRACE_DIR")
     # Operator-observable separated review usage (order 015-a,
     # requirement 7): wired at the normal runnable entry point, enabled
@@ -4020,6 +4425,8 @@ def main() -> int:
             protection=protection,
             gams_edge_trim=gams.enabled,
             coleslaw=coleslaw_index,
+            grammar=coleslaw_index if grammar.enabled else None,
+            foreign=foreign_route,
         ),
         header_timeout=float(
             os.environ.get(

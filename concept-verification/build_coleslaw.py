@@ -6,6 +6,10 @@ versioned aggregate SQLite index consumed by
 output shards with pyarrow ONLY (no proxy dependency, no network), and
 never writes raw texts - the output carries attested lowercase forms,
 lemmas, UPOS, Case/Gender/Number support sets and pair support counts.
+Schema v2 (order 051-a, R1) adds the lemma/POS/form/feature
+distributions (``lemma_forms``) and the adjacent (left-tag, right-tag)
+pattern frequencies (``pattern_stats``), aggregated in the same single
+corpus pass; the v1 tables and the admission pipeline are unchanged.
 
 Operator build guide (pinned, standalone)
 =========================================
@@ -76,8 +80,19 @@ Aggregation (bounded, in memory)
   when the left form is a single (lemma, ADJ) group (otherwise NULL,
   making the pair ineligible as a candidate).  Pairs without
   ``PAIR_MIN_DOCS`` agreeing-document support are pruned.
+- ``lemma_forms`` (v2): per (form, lemma, UPOS, Case, Gender,
+  Number, VerbForm, Degree) attested on an eligible token -
+  occurrences and distinct documents; missing features are NULL.
+  Bounded retention: a row is stored when occurrences >= 2 or when
+  it is the hapax of a form attested at least 5 times overall.
+- ``pattern_stats`` (v2): per (left tag, right tag) of physically
+  adjacent eligible tokens (any UPOS pair, same adjacency rules as
+  the pairs) - occurrences only; tag = (UPOS, Case, Gender, Number,
+  VerbForm) with absent features NULL; the finite key space is
+  stored unpruned.
 - Output: atomic (``<out>.tmp`` + rename), ``journal_mode=DELETE``,
-  read-only ready; the ``meta`` table records format, version and the
+  read-only ready; the ``meta`` table records format, version (v2
+  carries ``lemma_form_rows``/``pattern_rows`` in the scope) and the
   full scope/counts.  No raw texts anywhere in the output.
 
 Exit status 0 on success; a fixed content-free message and nonzero
@@ -149,6 +164,37 @@ CREATE TABLE pair_stats (
     PRIMARY KEY (left_form, right_form)
 );
 CREATE INDEX pair_right_lemma ON pair_stats (right_form, left_lemma);
+CREATE TABLE lemma_forms (
+    form TEXT NOT NULL,
+    lemma TEXT NOT NULL,
+    upos TEXT NOT NULL,
+    "case" TEXT,
+    gender TEXT,
+    number TEXT,
+    verbform TEXT,
+    degree TEXT,
+    occurrences INTEGER NOT NULL,
+    documents INTEGER NOT NULL,
+    PRIMARY KEY (form, lemma, upos, "case", gender, number, verbform, degree)
+);
+CREATE INDEX lemma_forms_lemma
+    ON lemma_forms (lemma, upos, "case", gender, number, verbform, occurrences);
+CREATE INDEX lemma_forms_form ON lemma_forms (form);
+CREATE TABLE pattern_stats (
+    left_upos TEXT NOT NULL,
+    left_case TEXT,
+    left_gender TEXT,
+    left_number TEXT,
+    left_verbform TEXT,
+    right_upos TEXT NOT NULL,
+    right_case TEXT,
+    right_gender TEXT,
+    right_number TEXT,
+    right_verbform TEXT,
+    occurrences INTEGER NOT NULL,
+    PRIMARY KEY (left_upos, left_case, left_gender, left_number, left_verbform,
+                right_upos, right_case, right_gender, right_number, right_verbform)
+);
 """
 
 
@@ -263,6 +309,34 @@ def eligible_word(word: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return word
 
 
+_FEATURE_KEYS = ("Case", "Gender", "Number", "VerbForm", "Degree")
+
+
+def _feature_row(
+    feats: str | None,
+) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    """Lenient UPOS feats -> (Case, Gender, Number, VerbForm, Degree).
+
+    The v2 distributions record what is present, unlike the strict
+    ``cng_of`` (complete, non-duplicated CNG triple or None): absent
+    features are None, unknown keys and malformed parts are ignored,
+    and the first value of a duplicated key wins.
+    """
+    values: dict[str, str] = {}
+    for part in (feats or "").split("|"):
+        key, sep, value = part.partition("=")
+        if not sep or not value or key not in _FEATURE_KEYS:
+            continue
+        values.setdefault(key, value)
+    return (
+        values.get("Case"),
+        values.get("Gender"),
+        values.get("Number"),
+        values.get("VerbForm"),
+        values.get("Degree"),
+    )
+
+
 def eligible_token(token: Mapping[str, Any]) -> bool:
     """A token with verified boundaries and no markup/ambiguity."""
     start = token.get("start")
@@ -291,6 +365,26 @@ def _add_word(
     group[cng] = group.get(cng, 0) + 1
 
 
+def _add_lemma_form(
+    lemma_forms: dict[tuple[Any, ...], dict[str, Any]],
+    doc_key: str,
+    word: Mapping[str, Any],
+    features: tuple[str | None, ...],
+) -> None:
+    key = (
+        str(word["surface"]).casefold(),
+        str(word["lemma"]),
+        str(word["upos"]),
+        *features,
+    )
+    entry = lemma_forms.get(key)
+    if entry is None:
+        entry = {"docs": set(), "occ": 0}
+        lemma_forms[key] = entry
+    entry["docs"].add(doc_key)
+    entry["occ"] += 1
+
+
 def _add_pair(
     pairs: dict[tuple[str, str], dict[str, Any]],
     doc_key: str,
@@ -314,18 +408,35 @@ def _add_pair(
 
 def aggregate_sentences(
     rows: Iterable[tuple[str, Sequence[Mapping[str, Any]]]],
-) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[tuple[str, str], dict[str, Any]],
+    dict[tuple[Any, ...], dict[str, Any]],
+    dict[tuple[Any, ...], int],
+]:
     """Pure bounded aggregation over sentence rows.
 
     Each row is ``(doc_key, tokens)`` for one ``(doc_key, field,
     sentence)``; token adjacency across sentence/field boundaries is
-    impossible by construction.  Returns the raw per-form and per-pair
-    aggregates (see module docstring for the semantics).
+    impossible by construction.  Returns the raw per-form, per-pair,
+    per-(form, lemma, UPOS, features) and per-adjacent-tag-pair
+    aggregates (see module docstring for the semantics).  The v2
+    aggregates use the SAME eligibility and adjacency rules as v1; the
+    patterns count EVERY physically adjacent eligible token pair (any
+    UPOS pair), while pairs keep the ADJ-NOUN agreement filter.
     """
     words: dict[str, dict[str, Any]] = {}
     pairs: dict[tuple[str, str], dict[str, Any]] = {}
+    lemma_forms: dict[tuple[Any, ...], dict[str, Any]] = {}
+    patterns: dict[tuple[Any, ...], int] = {}
     for doc_key, tokens in rows:
-        sequence: list[tuple[int, list[Mapping[str, Any]]]] = []
+        sequence: list[
+            tuple[
+                int,
+                list[Mapping[str, Any]],
+                list[tuple[str | None, str | None, str | None, str | None, str | None]],
+            ]
+        ] = []
         for index, token in enumerate(tokens):
             if not eligible_token(token):
                 continue
@@ -337,19 +448,39 @@ def aggregate_sentences(
             eligible = [word for word in raw_words if eligible_word(word)]
             if not eligible:
                 continue
-            for word in eligible:
+            feats_list = [_feature_row(word.get("feats")) for word in eligible]
+            for word, features in zip(eligible, feats_list, strict=True):
                 _add_word(words, doc_key, word)
-            sequence.append((index, eligible))
-        for (index_a, words_a), (index_b, words_b) in zip(sequence, sequence[1:], strict=False):
+                _add_lemma_form(lemma_forms, doc_key, word, features)
+            sequence.append((index, eligible, feats_list))
+        for (index_a, words_a, feats_a), (
+            index_b,
+            words_b,
+            feats_b,
+        ) in zip(sequence, sequence[1:], strict=False):
             # Physically adjacent tokens only: never across punctuation,
             # markup or missing-boundary tokens.
             if index_b != index_a + 1:
                 continue
             left = words_a[-1]
             right = words_b[0]
+            pattern_key = (
+                str(left["upos"]),
+                *feats_a[-1][:4],
+                str(right["upos"]),
+                *feats_b[0][:4],
+            )
+            patterns[pattern_key] = patterns.get(pattern_key, 0) + 1
             if left.get("upos") == "ADJ" and right.get("upos") == "NOUN":
                 _add_pair(pairs, doc_key, left, right)
-    return words, pairs
+    return words, pairs, lemma_forms, patterns
+
+
+# A lemma_forms row is stored when its occurrences reach this bound
+# (or, as the general Dual-hapax exception, when the hapax form is
+# frequent: form total occurrences >= LEMMA_FORM_HAPAX_FORM_TOTAL).
+LEMMA_FORM_MIN_OCCURRENCES = 2
+LEMMA_FORM_HAPAX_FORM_TOTAL = 5
 
 
 # A (lemma, upos) group is MATERIAL when it carries at least this share
@@ -381,8 +512,20 @@ def _material_groups(
 def finalize_stats(
     words: dict[str, dict[str, Any]],
     pairs: dict[tuple[str, str], dict[str, Any]],
-) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
-    """Reduce the raw aggregates to deterministic, pruned table rows."""
+    lemma_forms: dict[tuple[Any, ...], dict[str, Any]],
+    patterns: dict[tuple[Any, ...], int],
+) -> tuple[
+    list[tuple[Any, ...]],
+    list[tuple[Any, ...]],
+    list[tuple[Any, ...]],
+    list[tuple[Any, ...]],
+]:
+    """Reduce the raw aggregates to deterministic, pruned table rows.
+
+    Returns (word_rows, pair_rows, lemma_form_rows, pattern_rows); the
+    v2 rows are pruned by the bounded retention rules (see module
+    docstring), the v1 rows by the existing pruning.
+    """
     word_rows: list[tuple[Any, ...]] = []
     single_adj_lemma: dict[str, str | None] = {}
     for form in sorted(words):
@@ -423,7 +566,50 @@ def finalize_stats(
                 supported_cng_set(entry["cngs"]),
             )
         )
-    return word_rows, _finalize_pair_rows(pair_rows, words)
+    return (
+        word_rows,
+        _finalize_pair_rows(pair_rows, words),
+        _finalize_lemma_form_rows(words, lemma_forms),
+        _finalize_pattern_rows(patterns),
+    )
+
+
+def _nullable_key(key: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Deterministic sort key with NULLs first (None-safe)."""
+    return tuple((value is None, value or "") for value in key)
+
+
+def _finalize_lemma_form_rows(
+    words: dict[str, dict[str, Any]],
+    lemma_forms: dict[tuple[Any, ...], dict[str, Any]],
+) -> list[tuple[Any, ...]]:
+    """Bounded retention: store the row when occurrences >= 2, or
+    when the hapax row belongs to a form attested at least
+    ``LEMMA_FORM_HAPAX_FORM_TOTAL`` times overall; deterministic
+    order, NULLs first per feature column."""
+    rows: list[tuple[Any, ...]] = []
+    for key in sorted(lemma_forms, key=_nullable_key):
+        entry = lemma_forms[key]
+        form_total = words.get(str(key[0]), {}).get("occ", 0)
+        if (
+            entry["occ"] < LEMMA_FORM_MIN_OCCURRENCES
+            and not (
+                entry["occ"] == 1 and form_total >= LEMMA_FORM_HAPAX_FORM_TOTAL
+            )
+        ):
+            continue
+        rows.append(key + (entry["occ"], len(entry["docs"])))
+    return rows
+
+
+def _finalize_pattern_rows(
+    patterns: dict[tuple[Any, ...], int],
+) -> list[tuple[Any, ...]]:
+    """All adjacent tag-pair rows (finite key space, no pruning)."""
+    return [
+        key + (count,)
+        for key, count in sorted(patterns.items(), key=lambda item: _nullable_key(item[0]))
+    ]
 
 
 def _finalize_pair_rows(
@@ -444,6 +630,8 @@ def _finalize_pair_rows(
 def write_index(
     word_rows: Sequence[tuple[Any, ...]],
     pair_rows: Sequence[tuple[Any, ...]],
+    lemma_form_rows: Sequence[tuple[Any, ...]],
+    pattern_rows: Sequence[tuple[Any, ...]],
     scope: Mapping[str, Any],
     out_path: Path,
 ) -> None:
@@ -478,6 +666,14 @@ def write_index(
         )
         connection.executemany(
             "INSERT INTO pair_stats VALUES (?,?,?,?,?,?,?)", tuple(pair_rows)
+        )
+        connection.executemany(
+            "INSERT INTO lemma_forms VALUES (?,?,?,?,?,?,?,?,?,?)",
+            tuple(lemma_form_rows),
+        )
+        connection.executemany(
+            "INSERT INTO pattern_stats VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            tuple(pattern_rows),
         )
         meta_rows = (
             ("index_format", COLESLAW_INDEX_FORMAT),
@@ -638,6 +834,8 @@ def build(root: Path, out_path: Path, sample: int | None, batch_size: int) -> di
     # Pass 2: sentences ONLY of shards with finally-admitted documents.
     words: dict[str, dict[str, Any]] = {}
     pairs: dict[tuple[str, str], dict[str, Any]] = {}
+    lemma_forms: dict[tuple[Any, ...], dict[str, Any]] = {}
+    patterns: dict[tuple[Any, ...], int] = {}
     sentences_used = 0
     shards_used = 0
     shards_skipped_no_admitted = 0
@@ -648,7 +846,9 @@ def build(root: Path, out_path: Path, sample: int | None, batch_size: int) -> di
         shards_used += 1
         shard_keys = {str(doc["doc_key"]) for doc in entry["sampled_admitted"]}
         for doc_key, tokens in _iter_sentences(entry["dir"], shard_keys, batch_size):
-            words_local, pairs_local = aggregate_sentences(((doc_key, tokens),))
+            words_local, pairs_local, lemma_forms_local, patterns_local = (
+                aggregate_sentences(((doc_key, tokens),))
+            )
             for form, word_entry in words_local.items():
                 merged = words.get(form)
                 if merged is None:
@@ -669,9 +869,20 @@ def build(root: Path, out_path: Path, sample: int | None, batch_size: int) -> di
                     merged["occ"] += pair_entry["occ"]
                     for cng, count in pair_entry["cngs"].items():
                         merged["cngs"][cng] = merged["cngs"].get(cng, 0) + count
+            for key, form_entry in lemma_forms_local.items():
+                merged = lemma_forms.get(key)
+                if merged is None:
+                    lemma_forms[key] = form_entry
+                else:
+                    merged["docs"] |= form_entry["docs"]
+                    merged["occ"] += form_entry["occ"]
+            for key, count in patterns_local.items():
+                patterns[key] = patterns.get(key, 0) + count
             sentences_used += 1
 
-    word_rows, pair_rows = finalize_stats(words, pairs)
+    word_rows, pair_rows, lemma_form_rows, pattern_rows = finalize_stats(
+        words, pairs, lemma_forms, patterns
+    )
     if not word_rows:
         raise BuildError("no eligible words")
     # No local paths in the output: the scope records build parameters
@@ -688,6 +899,9 @@ def build(root: Path, out_path: Path, sample: int | None, batch_size: int) -> di
         "sentences_used": sentences_used,
         "forms_total": len(word_rows),
         "pairs_retained": len(pair_rows),
+        "schema": COLESLAW_SCHEMA_VERSION,
+        "lemma_form_rows": len(lemma_form_rows),
+        "pattern_rows": len(pattern_rows),
     }
     try:
         import pyarrow  # noqa: PLC0415
@@ -695,7 +909,7 @@ def build(root: Path, out_path: Path, sample: int | None, batch_size: int) -> di
         scope["pyarrow"] = pyarrow.__version__
     except ImportError:
         scope["pyarrow"] = None
-    write_index(word_rows, pair_rows, scope, out_path)
+    write_index(word_rows, pair_rows, lemma_form_rows, pattern_rows, scope, out_path)
     return scope
 
 

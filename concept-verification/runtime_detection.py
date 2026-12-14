@@ -123,6 +123,7 @@ from __future__ import annotations
 
 import sqlite3
 import unicodedata
+from collections.abc import Sequence
 
 from coleslaw_index import ColeslawIndex, ColeslawIndexError
 from detector import (
@@ -603,6 +604,7 @@ def detect(
     maximum: int = 4,
     policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     coleslaw: ColeslawIndex | None = None,
+    domain_candidates: Sequence[Candidate] | None = None,
 ) -> list[Candidate]:
     """Source-compatible runtime detection (order 029-b).
 
@@ -624,6 +626,19 @@ def detect(
     docstring stage 4).  Operational lookup failure raises
     :class:`ColeslawLookupError` (fail-closed: the caller preserves
     the completed original).
+
+    ``domain_candidates`` (order 051-a, R2) are the opt-in
+    demonstrated grammar-route and foreign-route candidates computed
+    by the caller over the SAME immutable original and protection
+    proof (grammar_detection / foreign_detection); the default ``None``
+    keeps every call unchanged.  When given, they merge into the
+    candidate pool AFTER the COLESLAW pass and compete under the
+    unchanged deterministic selection: score sort, strict non-overlap
+    and the caller's length-scaled maximum.  The domain routes carry
+    their bounded same-lemma options in the
+    ``coleslaw_suggestions`` evidence and their route label in the
+    ``grammar_route`` / ``foreign_route`` evidence; no re-detection on
+    edits happens here.
     """
     if mode not in ("unigram-only", "local-context"):
         raise ValueError("unknown detector mode")
@@ -683,6 +698,12 @@ def detect(
             candidates = _apply_coleslaw(
                 text, tokens, intervals, candidates, policy, coleslaw
             )
+        if domain_candidates:
+            # Opt-in demonstrated domain routes (order 051-a, R2):
+            # merge AFTER the COLESLAW pass, BEFORE the unchanged
+            # deterministic selection (score sort, strict non-overlap,
+            # length-scaled maximum).
+            candidates.extend(domain_candidates)
     cap = maximum
     if cap <= 0:
         return []

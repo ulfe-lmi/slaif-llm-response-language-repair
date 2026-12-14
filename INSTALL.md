@@ -311,6 +311,7 @@ configured bounds.
 | --- | --- | ---: | --- |
 | `characters_per_call` | code points | 1024 | One reviewer call is permitted per this many code points of the ORIGINAL completed answer: `B = ceil(N / characters_per_call)`. |
 | `targets_per_call` | count | 1 | Targets per batch; selection is capped at `B × targets_per_call`. Shipped default 1 since owner instruction 2026-11-30 (was 20, originally 4). |
+| `review_max_concurrency` | count | 1 | Process-wide external reviewer concurrency: the maximum number of SIMULTANEOUS external reviewer requests across ALL client requests and BOTH review routes (built-in Qwen and opt-in GaMS) in this proxy process. Shipped default `1` keeps the historical strictly-sequential behavior. With a value greater than `1`, independent review batches — across ALL client requests and BOTH review routes, including the independent batches of ONE completed answer — share the process-wide slots and run CONCURRENTLY, bounded by the configured count: a further batch never starts while the configured number of slots is held, and slots are released on error and cancellation. Records of one answer are reassembled in original submission order; every dispatched batch (including those after the first failure) completes and is accounted at its real cost; a cancelled request starts no new dispatch and pending work is dropped; the review budgets are unchanged. Zero, negative, boolean or non-integer values refuse startup. |
 | `context_codepoints` | code points | 240 | Bounded original context serialized on each side of a target. |
 | `max_prompt_codepoints` | code points | 16384 | Maximum prompt of one batch request. |
 | `max_output_tokens` | tokens | 1536 | Bounded output of one batch request. |
@@ -320,6 +321,15 @@ configured bounds.
 | `reasoning_effort` | name | `"low"` | Reviewer-only wire field, sent as `reasoning = { "effort": … }`. |
 | `post_llm_verification` | boolean | `false` | Post-LLM corpus linguistic approval switch (default `false` since the binding owner direction under order 050-a); an explicit `true` runs the strict corpus approval at both acceptance stages. Every structural guard stays mandatory in both modes. |
 | `prompt_file` | path | *(shipped file)* | Active reviewer instruction file: absolute, or relative to the selected TOML file's directory. Omitted key uses the shipped `reviewer-prompt.txt`; no fallback. |
+
+**Titan pool operator setting.** The shipped default `review_max_concurrency = 1` is
+strictly sequential. An operator on the Titan pool sets
+`review_max_concurrency = 2` in the selected `[review]` table to permit at most two
+simultaneous external reviewer requests (process-wide, over both review routes);
+with this setting, independent batches — including the independent batches of one
+completed answer — may run concurrently, subject to the shared slots and the review
+budgets, and a third request never starts while two are held. Restart the proxy
+after editing (no hot reload).
 
 Standard effort names: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 `max`. The value is sent exactly as configured; whether the backend
@@ -550,7 +560,12 @@ affects two things only: the attested ADJ-NOUN **agreement alarm** is
 prioritized over rare-single-word suspicions when both fire, and the
 attested close-spelling forms fill the `moznosti` spelling-suggestion
 array. It never enables a route, never weakens an acceptance or
-protection gate, and no raw document text is stored or sent.
+protection gate, and no raw document text is stored or sent. The
+builder guide below produces schema **v2** (v1 aggregate plus the
+lemma/POS/form/feature distributions and adjacent pattern
+frequencies); a schema-v1 file is still accepted for this legacy
+word/phrase behavior, but the `[grammar]` and `[foreign]` routes
+below refuse startup over a v1 index.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -601,6 +616,117 @@ Older external files without the table behave exactly as before
 (disabled; no aggregate index is ever consulted). Operator rollback:
 set `enabled = false` (or remove the whole `[coleslaw]` table) and
 restart; the route behaves exactly as it did.
+
+### Optional COLESLAW grammar route
+
+The same selected TOML file may also carry an optional `[grammar]`
+table (shipped default: disabled) that selects the demonstrated
+six-construction grammar route over the index v2 distributions:
+numeral, adjective and determiner disagreement at a directly adjacent
+modifier-noun pair, prepositional case binding, participle agreement
+with the auxiliary and the nearest possible subject, and the
+coordinated participle. It is GaMS/opt-in only: the route reads ONLY
+the offline index (lemma/POS/form/feature distributions and adjacent
+pattern frequencies; no CLASSLA at runtime) and adds bounded
+same-lemma ranked options (at most four per target) to the `moznosti`
+array — the whole new phrase never needs attestation. Every offered
+form is an attested form of the SAME lemma in the index, ranked by
+local agreement, index support and edit distance; the demonstrated
+comma-ambiguity veto applies, and after interacting edits a grammar
+edit survives composed validation only if the route still re-derives
+the replacement for the exact rebased slice. Every detection,
+acceptance, protection and exact-span gate stays in force; no raw
+document text is stored or sent; an operational lookup failure
+preserves the completed original (fail-closed).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | exact boolean, default `false` | Selects the grammar route for the opt-in GaMS flow. |
+
+When enabled, startup requires `[gams]` enabled, `[coleslaw]` enabled
+with a valid `index_path`, and the index to be schema version 2; a
+missing dependency or a v1 index refuses startup with a fixed
+content-free reason (no fallback, no silent degradation).
+
+```toml
+[grammar]
+enabled = true
+```
+
+(the `[gams]` and `[coleslaw]` tables from above must also be enabled,
+and the index must be the schema-v2 build from
+[`concept-verification/COLESLAW.md`](concept-verification/COLESLAW.md))
+
+Risk: the same precision tradeoff as the aggregate index — the
+options are attested forms ranked by local agreement and index
+support, not context-checked grammar; for rare terms and for dual or
+ambiguous forms a suggested form may be wrong for the sentence. The
+reviewer may still decline (`null` keeps the original) and every gate
+stays in force. Older external files without the table behave exactly
+as before (disabled). Operator rollback: set `enabled = false` (or
+remove the whole `[grammar]` table) and restart.
+
+### Optional foreign-word route
+
+The same selected TOML file may also carry an optional `[foreign]`
+table (shipped default: disabled) that selects the demonstrated
+spelling gate plus Hunspell/Apertium foreign-word route. It is
+GaMS/opt-in only: it adds bounded single-word options to the
+`moznosti` array — the Apertium `hbs-slv` translation when the
+Croatian dictionary knows the word, the Slovenian dictionary does not
+and the translation differs from the word, plus the attested close
+spellings for a word unknown in the court index. At runtime the tools
+are invoked ONLY through bounded local subprocesses (argv array,
+never a shell, one isolated word per call, bounded stdout, hard
+timeout); an operational tool failure preserves the completed
+original. Every acceptance, protection and exact-span gate stays in
+force.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | exact boolean, default `false` | Selects the foreign route for the opt-in GaMS flow. |
+| `hunspell_path` | string, default empty | When enabled: existing regular file — the `hunspell` binary. |
+| `hr_aff_path` | string, default empty | When enabled: existing regular file — the Croatian `.aff` file (colocated common-stem pair, below). |
+| `hr_dic_path` | string, default empty | When enabled: existing regular file — the Croatian `.dic` file (paired with `hr_aff_path`). |
+| `sl_aff_path` | string, default empty | When enabled: existing regular file — the Slovenian `.aff` file (colocated common-stem pair, below). |
+| `sl_dic_path` | string, default empty | When enabled: existing regular file — the Slovenian `.dic` file (paired with `sl_aff_path`). |
+| `apertium_bin_dir` | string, default empty | When enabled: existing directory containing the Apertium tools. |
+| `apertium_data_dir` | string, default empty | When enabled: existing directory with the `hbs-slv` Apertium data. |
+
+The resources are operator-provided (for example a system `hunspell`
+plus `hr_HR`/`sl_SI` dictionaries and the Apertium `hbs-slv` data);
+the repository ships none of them. When enabled, startup requires
+`[gams]` enabled, `[coleslaw]` enabled with a schema-v2 index, and
+EVERY path above to name an existing resource (regular files for the
+five file keys, existing directories for the two `*_dir` keys) — a
+missing resource fails startup clearly (no fallback, search or empty
+route).
+
+Each language pair must be COLOCATED under ONE common stem:
+`<stem>.aff` next to `<stem>.dic` in the same directory (for example
+`sl_SI.aff` / `sl_SI.dic`).  This is a hard startup requirement —
+the real Hunspell dictionary selector is exactly that bare stem, and
+Hunspell 1.7.x rejects a selector carrying the `.dic` extension.
+An incompatible pair (different stem, different directory or a
+missing extension) fails startup clearly, like a missing resource.
+
+```toml
+[foreign]
+enabled = true
+hunspell_path = "/usr/bin/hunspell"
+hr_aff_path = "/usr/share/hunspell/hr_HR.aff"
+hr_dic_path = "/usr/share/hunspell/hr_HR.dic"
+sl_aff_path = "/usr/share/hunspell/sl_SI.aff"
+sl_dic_path = "/usr/share/hunspell/sl_SI.dic"
+apertium_bin_dir = "/usr/bin"
+apertium_data_dir = "/usr/share/apertium"
+```
+
+(adjust every value to the operator-installed resources) Older
+external files without the table behave exactly as before (disabled).
+Operator rollback: set `enabled = false` (or remove the whole
+`[foreign]` table) and restart; no external tool is ever invoked
+again.
 
 ## Original answer and applied-edit details
 
