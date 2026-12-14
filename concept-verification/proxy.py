@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import analysis_policy
 import capture_transport
+import chat_completion
 import client_transport
 import composed_validation
 import delivery_transport
@@ -3044,6 +3045,21 @@ class _PassthroughHandler(_Handler):
                 return False
         return True
 
+    def _chat_candidate(self, body: bytes) -> bool:
+        # Order 052-a: classify the inbound Chat route BEFORE the
+        # generic passthrough.  Same response-side gate style as
+        # Responses: POST path, identity encoding, then the strict
+        # request-shape check (stream bool; structured response_format
+        # excluded).  No request-side rejection otherwise.
+        if (
+            self.command != "POST"
+            or self.path.split("?", 1)[0] != chat_completion.CHAT_COMPLETIONS_PATH
+        ):
+            return False
+        if self.headers.get("Content-Encoding", "identity").lower() != "identity":
+            return False
+        return chat_completion.chat_candidate(body)
+
     def _transform(
         self,
         raw: bytes,
@@ -3079,6 +3095,42 @@ class _PassthroughHandler(_Handler):
         # Drain the request-local final outcome (already consumed by
         # the automatic hook) before the shared trace/usage drains;
         # nothing text-bearing is retained across requests.
+        _drain_repair_outcome(owner.engine)
+        details = owner.engine.take_details()
+        owner.write_traces(uuid.uuid4().hex, details, time.monotonic() - started)
+        owner.observe_usage(details)
+        owner.engine.mark_usage_observed()
+        return repaired
+
+    def _transform_chat(
+        self,
+        raw: bytes,
+        scope: request_lifecycle.CancellationScope,
+        started: float,
+    ) -> bytes:
+        # Order 052-a R1: buffered JSON Chat adapter.  Malformed
+        # envelopes are opaque byte-identical passthrough; a
+        # well-formed but unsupported envelope never enters repair but
+        # the owner's unconditional R3 policy still applies.  Only the
+        # exact eligible choice's message content is mutated; the
+        # automatic llm_language_repair extension rides the JSON root.
+        owner = cast(ConceptProxy, self.server)
+        try:
+            eligible = chat_completion.chat_json_eligible(raw)
+        except (
+            chat_completion.ChatWireError,
+            ValueError,
+            OverflowError,
+            RecursionError,
+        ):
+            return raw
+        if not eligible:
+            return chat_completion.normalize_chat_json_body(raw)
+        owner.engine.begin_request(scope)
+        details_hook = _details_hook_for(owner.engine)
+        repaired, _changed = chat_completion.transform_chat_json(
+            raw, owner.engine.repair, details_hook
+        )
         _drain_repair_outcome(owner.engine)
         details = owner.engine.take_details()
         owner.write_traces(uuid.uuid4().hex, details, time.monotonic() - started)
@@ -3152,16 +3204,27 @@ class _PassthroughHandler(_Handler):
             if sock is not None and not guard.adopt(sock):
                 raise ProxyError("upstream body deadline expired")
             media_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
-            inspect_answer = (
+            # Order 052-a: the inbound Chat route is classified BEFORE
+            # the generic passthrough with the same response-side gate
+            # as Responses (200, identity, supported media type).
+            route: str | None = None
+            if (
                 self._repair_candidate(body) and response.status == 200
                 and media_type in {"application/json", "text/event-stream"}
                 and response.getheader("Content-Encoding", "identity").lower() == "identity"
-            )
+            ):
+                route = "responses"
+            elif (
+                self._chat_candidate(body) and response.status == 200
+                and media_type in {"application/json", "text/event-stream"}
+                and response.getheader("Content-Encoding", "identity").lower() == "identity"
+            ):
+                route = "chat"
             prefix = b""
             buffered = False
             transformed = False
             streamed = False
-            if inspect_answer:
+            if route is not None:
                 chunks: list[bytes] = []
                 size = 0
                 sse = media_type == "text/event-stream"
@@ -3180,6 +3243,18 @@ class _PassthroughHandler(_Handler):
                 boundary: int | None = None
                 boundary_ordinal = 0
                 sent_blocks: list[str] = []
+                chat_state = None
+                chat_dead = False
+                chat_emitted_chars = 0
+                if sse and route == "chat":
+                    # Deferred: the secondary-owned pure module
+                    # (order 052-a seam).  It owns per-stream frame
+                    # classification, early emission payloads and the
+                    # buffered residual; this layer owns the bounded
+                    # transport, framing, cancellation and writes.
+                    from chat_completions_sse import ChatSSEState
+
+                    chat_state = ChatSSEState()
 
                 def guard_client_phase(run: Callable[[], None]) -> None:
                     """Run one client-emission phase (status/headers or
@@ -3313,6 +3388,48 @@ class _PassthroughHandler(_Handler):
                     if boundary is not None:
                         sweep_dead = True
 
+                def chat_emit_frame(block: str, delim: str) -> None:
+                    if chat_dead or chat_state is None:
+                        return
+                    # EVERY complete frame is fed, regardless of the
+                    # immediate bytes: an empty return is the normal
+                    # held-record case (content/finish/[DONE] frames),
+                    # and the no-review flow streams its frames back
+                    # live from the state.
+                    payload = chat_state.feed((block + delim).encode("utf-8"))
+                    if payload:
+                        if not streamed:
+                            begin_streaming()
+                        guard_client_phase(
+                            lambda: (self.wfile.write(payload),
+                                     self.wfile.flush())
+                        )
+
+                def chat_sweep_frames(frame_chunk: bytes) -> None:
+                    nonlocal decoded, pending, chat_dead, chat_emitted_chars
+                    if chat_dead:
+                        return
+                    try:
+                        text, pending = capture_transport.utf8_split(
+                            pending + frame_chunk
+                        )
+                    except capture_transport.CaptureError:
+                        # Mid-stream encoding failure: stop emitting;
+                        # the whole-body outcome path decides below.
+                        chat_dead = True
+                        return
+                    if not text:
+                        return
+                    decoded += text
+                    if chat_dead:
+                        return
+                    # Only the not-yet-emitted suffix is scanned, so
+                    # frame delivery is once-only and in stream order.
+                    suffix = decoded[chat_emitted_chars:]
+                    chat_emitted_chars += sse_streaming.emit_new_frames(
+                        suffix, 0, chat_emit_frame
+                    )
+
                 while size <= MAIN_BODY_MAX_BYTES:
                     scope.raise_if_cancelled()
                     chunk = response.read1(min(65536, MAIN_BODY_MAX_BYTES + 1 - size))
@@ -3324,17 +3441,21 @@ class _PassthroughHandler(_Handler):
                     chunks.append(chunk)
                     size += len(chunk)
                     if sse:
-                        sweep_frames(chunk)
+                        if route == "chat":
+                            chat_sweep_frames(chunk)
+                        else:
+                            sweep_frames(chunk)
                         if size > MAIN_BODY_MAX_BYTES:
                             # The PR43 oversize fallback decides
                             # below; no further frame may be emitted.
                             sweep_dead = True
+                            chat_dead = True
                 prefix = b"".join(chunks)
                 if buffered:
                     if guard.release():
                         raise ProxyError("upstream body deadline expired")
                     guard = None
-                if sse and streamed:
+                if sse and streamed and route == "responses":
                     # Streaming outcome: status and the proven prefix
                     # frames are already with the client; only the
                     # tail is decided here, then delivered under one
@@ -3427,12 +3548,140 @@ class _PassthroughHandler(_Handler):
 
                     self._deliver(emit_tail)
                     return
-                if buffered:
+                if sse and route == "chat":
+                    # Order 052-a R2: the ChatSSEState owns the
+                    # per-stream frame classification, the early
+                    # emission payloads and the buffered residual;
+                    # this layer owns the bounded transport, framing,
+                    # cancellation and writes.  The lazy repair
+                    # callback starts the shared engine ONLY when the
+                    # adapter actually invokes it (a valid one-choice
+                    # stop finish + [DONE] + nonempty assembled
+                    # answer), so zero-review and ineligible streams
+                    # never touch the engine.  The PR43 capture-cap
+                    # keeps the no-review raw continuation, and the
+                    # unparsed raw tail is appended so no byte vanishes.
+                    scope.raise_if_cancelled()
+                    live = not buffered
+                    original_chat = prefix
+                    # The captured bytes split exactly into decoded
+                    # text plus the pending UTF-8 remainder; the
+                    # unterminated tail (plus any undecodable
+                    # remainder after a mid-stream encoding failure)
+                    # is appended raw after the state tail.
+                    valid_end = len(decoded.encode("utf-8")) + len(pending)
+                    raw_tail = (
+                        decoded[chat_emitted_chars:].encode("utf-8")
+                        + pending
+                        + prefix[valid_end:]
+                    )
+                    engine_started = False
+
+                    def _local_repair(text: str) -> str:
+                        nonlocal engine_started
+                        # Invoked exactly once by ChatSSEState.finish,
+                        # and only because the handler checked the
+                        # cancellation scope immediately before the
+                        # finish() call: this is the moment the shared
+                        # engine actually starts on this request.
+                        owner.engine.begin_request(scope)
+                        engine_started = True
+                        return owner.engine.repair(text)
+
+                    if live:
+                        # PR43 capture-cap: no review, original
+                        # answer fields preserved, reasoning never
+                        # repeated, raw continuation after.
+                        tail = chat_state.drain() + raw_tail
+                        if streamed:
+
+                            def chat_emit_tail_capped() -> None:
+                                assert response is not None
+                                self.wfile.write(tail)
+                                self.wfile.flush()
+                                while True:
+                                    scope.raise_if_cancelled()
+                                    chunk = response.read1(65536)
+                                    if not chunk:
+                                        if response.length not in (None, 0):
+                                            raise ProxyError(
+                                                "incomplete upstream body"
+                                            )
+                                        break
+                                    self.wfile.write(chunk)
+                                    self.wfile.flush()
+
+                            self._deliver(chat_emit_tail_capped)
+                            return
+                        prefix = tail
+                    else:
+                        scope.raise_if_cancelled()
+                        if raw_tail:
+                            # A nonempty raw tail at EOF means the
+                            # body is not a clean chat stream (an
+                            # unterminated trailing frame after the
+                            # complete frames, or a mid-stream
+                            # encoding failure): preserve every byte
+                            # verbatim - held records flushed without
+                            # review or metadata - and never dispatch
+                            # the engine.
+                            tail = chat_state.drain() + raw_tail
+                        else:
+                            try:
+                                tail, _edited = chat_state.finish(
+                                    _local_repair,
+                                    _details_hook_for(owner.engine),
+                                )
+                            except (
+                                ProxyError,
+                                ValueError,
+                                OverflowError,
+                                RecursionError,
+                            ):
+                                if engine_started:
+                                    owner.engine.abort_request(
+                                        owner.observe_usage
+                                    )
+                                tail = chat_state.drain() + raw_tail
+                            else:
+                                if engine_started:
+                                    _drain_repair_outcome(owner.engine)
+                                    details = owner.engine.take_details()
+                                    owner.write_traces(
+                                        uuid.uuid4().hex,
+                                        details,
+                                        time.monotonic() - started,
+                                    )
+                                    owner.observe_usage(details)
+                                    owner.engine.mark_usage_observed()
+                                    transformed = True
+                                tail = tail + raw_tail
+                        if streamed:
+
+                            def chat_emit_tail() -> None:
+                                assert response is not None
+                                self.wfile.write(tail)
+                                self.wfile.flush()
+
+                            self._deliver(chat_emit_tail)
+                            return
+                        prefix = tail
+                    # Nothing was streamed yet (every frame was held
+                    # from the first one): the full body is the state
+                    # tail plus the raw tail, delivered under the
+                    # generic buffered emission.
+                    transformed = prefix != original_chat
+                    if not live:
+                        buffered = True
+                if buffered and not (sse and route == "chat"):
                     scope.raise_if_cancelled()
                     original = prefix
-                    prefix = self._transform(
-                        prefix, media_type, scope, started
-                    )
+                    if route == "chat":
+                        prefix = self._transform_chat(prefix, scope, started)
+                    else:
+                        prefix = self._transform(
+                            prefix, media_type, scope, started
+                        )
                     transformed = prefix != original
             elif (
                 self.command == "POST"
@@ -3600,6 +3849,169 @@ class _PassthroughHandler(_Handler):
                         scan(chunk)
 
                 self._deliver(emit_filtered)
+                return
+            elif (
+                self.command == "POST"
+                and self.path.split("?", 1)[0]
+                == chat_completion.CHAT_COMPLETIONS_PATH
+                and media_type == "application/json"
+                and response.getheader(
+                    "Content-Encoding", "identity"
+                ).lower() == "identity"
+                and (
+                    response.status != 200
+                    or not self._chat_candidate(body)
+                )
+            ):
+                # Order 052-a R3: a recognized JSON response on the
+                # Chat route that does not take the repair path (a
+                # non-200, or a 200 request bypass) is captured under
+                # the same bounded capture and R3-normalized;
+                # malformed bodies stay byte-identical, an over-limit
+                # body falls back to the raw continuation, and a
+                # truncated body is an observable main failure.
+                # Neither path adds repair or review.
+                chunks: list[bytes] = []
+                size = 0
+                oversize = False
+                while size <= MAIN_BODY_MAX_BYTES:
+                    scope.raise_if_cancelled()
+                    chunk = response.read1(
+                        min(65536, MAIN_BODY_MAX_BYTES + 1 - size)
+                    )
+                    if not chunk:
+                        if response.length not in (None, 0):
+                            raise ProxyError("incomplete upstream body")
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size > MAIN_BODY_MAX_BYTES:
+                        oversize = True
+                        break
+                if oversize:
+                    # PR43-style raw continuation: emit the captured
+                    # prefix and relay the remainder unchanged.
+                    prefix = b"".join(chunks)
+                else:
+                    if guard.release():
+                        raise ProxyError("upstream body deadline expired")
+                    guard = None
+                    body = b"".join(chunks)
+                    prefix = chat_completion.normalize_chat_json_body(body)
+                    transformed = prefix != body
+                    buffered = True
+            elif (
+                self.command == "POST"
+                and self.path.split("?", 1)[0]
+                == chat_completion.CHAT_COMPLETIONS_PATH
+                and media_type == "text/event-stream"
+                and response.getheader(
+                    "Content-Encoding", "identity"
+                ).lower() == "identity"
+            ):
+                # Order 052-a R3: a chat SSE response that does not
+                # take the repair path keeps its raw early passthrough
+                # under the bounded byte-frame filter: frames are split
+                # on the original bytes at the strict LF/CRLF
+                # delimiters, a complete frame is strictly parsed,
+                # choice-level logprobs removed and the frame
+                # re-rendered only when changed.  A malformed frame
+                # switches the remainder to verbatim relay (one-way,
+                # original byte order, the retained tail flushed
+                # exactly once); frames are never reordered, dropped
+                # or re-decoded and no terminal event is invented.
+                scope.raise_if_cancelled()
+                raw_mode = False
+                pending: bytes = b""
+
+                def chat_emit_filtered() -> None:
+                    assert response is not None
+                    nonlocal raw_mode, pending
+                    self.send_response_only(response.status, response.reason)
+                    excluded = (
+                        passthrough.hop_headers(response.headers)
+                        | {"content-length", "etag", "content-md5",
+                           "digest", "content-digest"}
+                    )
+                    for key, value in response.getheaders():
+                        if key.lower() not in excluded:
+                            self.send_header(key, value)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+                    def on_frame(frame: bytes) -> None:
+                        nonlocal raw_mode
+                        if not raw_mode:
+                            block_bytes = (
+                                frame[:-4]
+                                if frame.endswith(b"\r\n\r\n")
+                                else frame[:-2]
+                            )
+                            try:
+                                value, _done = chat_completion.parse_chunk_frame(
+                                    block_bytes.decode("utf-8")
+                                )
+                            except (
+                                chat_completion.ChatWireError,
+                                UnicodeDecodeError, ValueError,
+                                OverflowError, RecursionError,
+                            ):
+                                raw_mode = True
+                            else:
+                                if (
+                                    value is not None
+                                    and chat_completion.strip_chunk_logprobs(value)
+                                ):
+                                    frame = (
+                                        chat_completion.render_chunk_frame(
+                                            value, False
+                                        )
+                                    ).encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+
+                    def scan(data: bytes) -> None:
+                        nonlocal raw_mode, pending
+                        if raw_mode:
+                            self.wfile.write(data)
+                            self.wfile.flush()
+                            return
+                        buf = pending + data
+                        pending = b""
+                        last = 0
+                        for match in _SSE_FRAME_DELIMITERS.finditer(buf):
+                            on_frame(buf[last:match.end()])
+                            last = match.end()
+                            if raw_mode:
+                                # One-way verbatim fallback: the
+                                # untouched remainder flushes exactly
+                                # once, in original order.
+                                self.wfile.write(buf[last:])
+                                self.wfile.flush()
+                                return
+                        pending = buf[last:]
+                        if len(pending) > MAIN_BODY_MAX_BYTES:
+                            # Delimiter-free growth past the bound:
+                            # coherent verbatim over-limit fallback.
+                            self.wfile.write(pending)
+                            self.wfile.flush()
+                            pending = b""
+                            raw_mode = True
+
+                    while True:
+                        scope.raise_if_cancelled()
+                        chunk = response.read1(65536)
+                        if not chunk:
+                            if response.length not in (None, 0):
+                                raise ProxyError("incomplete upstream body")
+                            if pending:
+                                self.wfile.write(pending)
+                                self.wfile.flush()
+                                pending = b""
+                            break
+                        scan(chunk)
+
+                self._deliver(chat_emit_filtered)
                 return
             scope.raise_if_cancelled()
 

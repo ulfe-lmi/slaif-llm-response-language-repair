@@ -213,8 +213,9 @@ Set `CONCEPT_PORT` before launch to choose another port. The normal launcher
 accepts `CONCEPT_HOST=0.0.0.0` to listen on all IPv4 interfaces, matching an
 existing network-accessible upstream stack. The default bind address remains
 `127.0.0.1`. Network clients provide their own upstream API key.
-The normal launcher forwards other API traffic transparently and repairs only eligible completed
-Responses text. See [proxy chaining](docs/PROXY-CHAINING.md) for a complete
+The normal launcher forwards other API traffic transparently and repairs only
+eligible completed Responses text and eligible single-choice Chat Completions
+answers. See [proxy chaining](docs/PROXY-CHAINING.md) for a complete
 `18023 → 18021` example, passthrough behavior and timeout settings.
 
 There are **two authentication hops**. The incoming client `Authorization` is

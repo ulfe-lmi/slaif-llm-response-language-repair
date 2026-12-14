@@ -38,7 +38,7 @@ systematically measured.
 
 ```mermaid
 flowchart TD
-    client["Client — Responses API"]
+    client["Client — Responses API and Chat Completions"]
     proxy["SLAIF proxy<br/>configurable listener"]
     admit["Admission + forwarding"]
     main["Main upstream Qwen"]
@@ -64,18 +64,35 @@ model.
 
 ## Supported behavior and limits
 
-- **Transparent forwarding** — tools, images, Chat Completions, models/health
-  routes, stored conversations and upstream errors pass through. Repair is
-  limited to eligible completed text answers from stateless `POST /v1/responses`
-  calls with `store: false`; declaring tools does not exclude a final text answer.
-  Structured output and tool-call responses are preserved unchanged.
+- **Transparent forwarding** — tools, images, models/health routes, stored
+  conversations and upstream errors pass through. Repair is limited to eligible
+  completed text answers from stateless `POST /v1/responses` calls with
+  `store: false` and to eligible single-choice Chat Completions answers (next
+  bullet); declaring tools does not exclude a final text answer. Structured
+  output and tool-call responses are preserved unchanged.
+- **Chat Completions route** — `POST /v1/chat/completions` is the second repair
+  route, sharing the same engine, reviewer slots and exact-span integrity. A
+  buffered JSON answer is repaired only when it is exactly one completed
+  assistant string choice finished `stop`, with no tool or legacy function
+  calls and no offset annotations; an accepted edit replaces that one content
+  field and adds the automatic details, other fields keep their values and
+  text changes only at approved spans. A
+  streamed answer keeps its wire order: reasoning-only frames are emitted as
+  they arrive while the answer text is held until completion, then content,
+  finish, usage and `[DONE]` are delivered in order; an accepted edit rewrites
+  the first answer frame, and the details ride the finish frame's chunk object.
+  Non-eligible or malformed answers are returned or streamed unchanged apart
+  from the defined `logprobs` removal.
 - **Listener** — default `127.0.0.1:18024`; set `CONCEPT_HOST` and `CONCEPT_PORT`
   to choose the bind address and port. `CONCEPT_HOST=0.0.0.0` accepts IPv4 network
   connections. See [proxy chaining](docs/PROXY-CHAINING.md) for the
   `18023 → 18021` configuration and streaming behavior.
-- **No repair probabilities** — defined Responses API `logprobs` metadata is
-  removed from every recognized Responses body, eligible or not, even when no
-  correction is made.
+- **No repair probabilities** — defined `logprobs` metadata is removed from
+  every recognized Responses body and chat choice, eligible or not, even when
+  no correction is made: the defined Responses token-probability locations and
+  the choice-level Chat locations in every parsed chat body or SSE frame.
+  Same-named fields at the top level or inside `delta` / `message` are
+  unrelated user metadata and are preserved.
 - **Exact, conservative edits** — only approved original-coordinate spans change;
   protected material, formatting and every other code point are preserved.
 - **Configurable review policy** — the optional review phase reads one TOML
@@ -87,11 +104,13 @@ model.
   evidence for each proposed correction. See
   [INSTALL.md — Review policy configuration](INSTALL.md#review-policy-configuration).
 - **Automatic repair details** — every supported completed plain-answer
-  response also carries one root `llm_language_repair` field: the exact
-  original final answer and the final applied edits in Unicode code-point
-  coordinates (original and delivered). No request header, startup setting or
-  opt-in; the legacy `X-LLM-Language-Repair-Details` header is ignored and
-  never forwarded upstream. See
+  response also carries one `llm_language_repair` field: the JSON root on the
+  JSON routes, the terminal `response.completed` response on Responses
+  streams and the finish frame's chunk object on a chat stream — in each case
+  the exact original final answer and the final applied edits in Unicode
+  code-point coordinates (original and delivered). No request header, startup
+  setting or opt-in; the legacy `X-LLM-Language-Repair-Details` header is
+  ignored and never forwarded upstream. See
   [INSTALL.md — Original answer and applied-edit details](INSTALL.md#original-answer-and-applied-edit-details).
 - **Fail-closed** — a missing or incompatible index, or a technical failure
   of the optional repair after safe completion, returns the completed original;
