@@ -546,6 +546,95 @@ class ForeignSelectorVerdictTests(unittest.TestCase):
                 self._parse(out)
 
 
+class ForeignApertiumStageTests(_ForeignHarness, unittest.TestCase):
+    """Order 051-c, R1/R2: the hbs-slv stage argv and failure
+    handling, asserted against recorded launches - the bin directory
+    prefixes the EXECUTABLE only, option tokens and absolute data
+    paths are verbatim, the generator stage carries -g, and every
+    nonzero stage exit is a fail-closed tool failure."""
+
+    def _recorded_stages(
+        self,
+        returncodes: list[int] | None = None,
+        stdout: bytes = b"prevod/\n",
+    ) -> list[list[str]]:
+        argvs: list[list[str]] = []
+        returncodes = list(returncodes or [])
+
+        def fake_run(args: object, **kwargs: Any) -> SimpleNamespace:
+            argvs.append(list(args))
+            code = returncodes.pop(0) if returncodes else 0
+            return SimpleNamespace(returncode=code, stdout=stdout)
+
+        with mock.patch.object(
+            foreign_detection.subprocess, "run", fake_run
+        ):
+            foreign_detection._apertium_translations(
+                str(self.bin), str(self.data.parent), "prijevod"
+            )
+        return argvs
+
+    def test_stage_argv_executable_only_prefix_and_generation_flag(
+        self,
+    ) -> None:
+        bin_ = str(self.bin)
+        d = str(self.data)
+        argvs = self._recorded_stages()
+        self.assertEqual(
+            argvs,
+            [
+                [bin_ + "/lt-proc", "-w", d + "/hbs-slv.automorf.bin"],
+                [
+                    bin_ + "/cg-proc",
+                    "-w",
+                    "-1",
+                    "-n",
+                    d + "/hbs-slv.rlx.bin",
+                ],
+                [bin_ + "/apertium-pretransfer"],
+                [bin_ + "/lt-proc", "-b", d + "/hbs-slv.autobil.bin"],
+                [bin_ + "/lrx-proc", d + "/hbs-slv.autolex.bin"],
+                [
+                    bin_ + "/apertium-transfer",
+                    "-b",
+                    d + "/apertium-hbs-slv.hbs-slv.t1x",
+                    d + "/hbs-slv.t1x.bin",
+                ],
+                [
+                    bin_ + "/apertium-interchunk",
+                    d + "/apertium-hbs-slv.hbs-slv.t2x",
+                    d + "/hbs-slv.t2x.bin",
+                ],
+                [
+                    bin_ + "/apertium-postchunk",
+                    d + "/apertium-hbs-slv.hbs-slv.t3x",
+                    d + "/hbs-slv.t3x.bin",
+                ],
+                [bin_ + "/lt-proc", "-g", d + "/hbs-slv.autogen.bin"],
+                [bin_ + "/lt-proc", "-p", d + "/hbs-slv.autopgen.bin"],
+            ],
+        )
+        # No option token may ever carry the bin-directory prefix
+        # (the real lt-proc treats '<bin_dir>/-w' as a file).
+        for argv in argvs:
+            for arg in argv[1:]:
+                self.assertFalse(
+                    arg.startswith(bin_),
+                    f"path-prefixed option token: {arg}",
+                )
+        # The generator stage must enable generation mode.
+        self.assertIn("-g", argvs[8])
+
+    def test_stage_nonzero_exit_is_fail_closed(self) -> None:
+        # A nonzero stage exit - INCLUDING exit 1 - is an operational
+        # failure, never a silent stage skip (order 051-c, R1).
+        for code in (1, 2):
+            with self.subTest(exit_code=code), \
+                    self.assertRaises(ForeignToolError) as ctx:
+                self._recorded_stages(returncodes=[0, code])
+            self.assertEqual(ctx.exception.reason, FOREIGN_TOOL_FAILED)
+
+
 class ForeignSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

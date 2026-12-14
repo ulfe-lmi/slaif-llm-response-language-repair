@@ -160,6 +160,7 @@ def _run_bounded(
     payload: str,
     env_extra: dict[str, str] | None,
     deadline: float | None = None,
+    strict_exit: bool = False,
 ) -> str:
     """One bounded local subprocess (order 051-a, R3/R5): argv array,
     no shell, the single payload on stdin, bounded stdout, hard
@@ -167,7 +168,12 @@ def _run_bounded(
     (``deadline`` set) the child shares the scan's remaining
     cumulative budget; outside a scan the per-child limit alone
     bounds it.  Any operational failure is
-    :class:`ForeignToolError`."""
+    :class:`ForeignToolError`.
+
+    Order 051-c, R1: ``strict_exit`` stages (the Apertium pipeline)
+    treat EVERY nonzero exit as an operational failure; the default
+    keeps the Hunspell tolerance (exit 1 is a dictionary verdict, not
+    a stage failure)."""
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)
@@ -183,9 +189,11 @@ def _run_bounded(
         )
     except (OSError, subprocess.SubprocessError):
         raise ForeignToolError(FOREIGN_TOOL_FAILED) from None
-    if proc.returncode not in (0, 1):
-        # Hunspell/Apertium report "no match" as exit 1; anything else
-        # is an operational failure, not a dictionary verdict.
+    ok_exits = (0,) if strict_exit else (0, 1)
+    if proc.returncode not in ok_exits:
+        # A nonzero Apertium stage exit is an operational failure
+        # (order 051-c, R1); for Hunspell, exit 1 is a dictionary
+        # verdict, not a tool failure.
         raise ForeignToolError(FOREIGN_TOOL_FAILED)
     raw = proc.stdout[:FOREIGN_TOOL_MAX_OUTPUT_BYTES]
     return raw.decode("utf-8", errors="replace")
@@ -214,13 +222,19 @@ def _apertium_translations(
 ) -> tuple[str, ...]:
     """The bounded hbs-slv pipeline for ONE isolated word: the distinct
     lowercase Slovenian surface forms the chain yields (the input form
-    itself excluded).  Any stage failure is a tool failure."""
+    itself excluded).  Any stage failure is a tool failure.
+
+    Order 051-c, R1: the configured bin directory prefixes the
+    EXECUTABLE ONLY - option tokens and the absolute data paths are
+    passed verbatim (real lt-proc/cg-proc reject a path-prefixed
+    ``-w``), the generator stage carries the lt-proc generation flag
+    ``-g``, and every nonzero stage exit is an operational failure."""
     ap = os.path.join(data_dir, "apertium-hbs-slv")
     if not os.path.isdir(ap):
         raise ForeignToolError(FOREIGN_TOOL_FAILED)
 
-    def stage(*argv: str) -> list[str]:
-        return [os.path.join(bin_dir, name) for name in argv]
+    def stage(executable: str, *args: str) -> list[str]:
+        return [os.path.join(bin_dir, executable), *args]
 
     pipeline: list[list[str]] = [
         stage("lt-proc", "-w", os.path.join(ap, "hbs-slv.automorf.bin")),
@@ -244,12 +258,12 @@ def _apertium_translations(
             os.path.join(ap, "apertium-hbs-slv.hbs-slv.t3x"),
             os.path.join(ap, "hbs-slv.t3x.bin"),
         ),
-        stage("lt-proc", os.path.join(ap, "hbs-slv.autogen.bin")),
+        stage("lt-proc", "-g", os.path.join(ap, "hbs-slv.autogen.bin")),
         stage("lt-proc", "-p", os.path.join(ap, "hbs-slv.autopgen.bin")),
     ]
     data = word + "\n"
     for argv in pipeline:
-        data = _run_bounded(argv, data, None, deadline)
+        data = _run_bounded(argv, data, None, deadline, strict_exit=True)
     forms: set[str] = set()
     for line in data.splitlines():
         body = line.strip()
