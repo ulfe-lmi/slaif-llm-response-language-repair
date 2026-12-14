@@ -2,16 +2,16 @@
 
 | | |
 | --- | --- |
-| Revision | 2.11, 2026-12-13 — current runnable architecture |
-| Prior revision | 2.10, SHA-256 `f22b46277a9117c19ea3358c947436966035003c17a2ef52c7a63df7757a530c` |
-| Authorized base | `22f84ec01b6939c3af280c8d1f9860e55a405f8a` |
+| Revision | 2.12, 2026-12-14 — current runnable architecture |
+| Prior revision | 2.11, SHA-256 `9dc12a97a6ea30b976f7400c8fba0f99eeb98b8a5324fd1533a6a82d5fc0a31b` |
+| Authorized base | `6cc90d5fcc3c6ce986c50cd210e42c5624015408` |
 | Product agreement | [PLAN.md](PLAN.md) — protected, unchanged by this revision |
 | Compact projection | [ARCHITECTURE-for-agents.md](ARCHITECTURE-for-agents.md) |
 | DHA register | [CRITICAL.md](CRITICAL.md) |
 
-Revision 2.11 adds optional COLESLAW aggregate-evidence detection and, under the binding owner direction during order 050-a, turns the shipped `post_llm_verification` default off. The same immutable startup TOML snapshot may carry an optional `[coleslaw]` table (shipped default disabled; enabling it requires the enabled `[gams]` route and a nonblank `index_path`, all validated before bind): the validated read-only COLESLAW index is then opened ONCE before any bind and the detector consults it BEFORE ranking — eligible adjacent lowercase pairs joined by exactly one ASCII space with an explicitly proven open gap gain an agreement-phrase candidate at the fixed score 1.1 (above every legacy score, index support deciding its ranking), and eligible single-word candidates carry their attested close-spelling alternatives; every alternative set is bounded (0–4, distinct, nonblank, never the original, within the fixed replacement bounds) and the alternatives are carried NOWHERE except the GaMS route's `moznosti` array (empty on every other route, the Qwen wire stays byte-identical). One bounded indexed lookup per eligible unit, a fixed content-free label on any operational lookup failure, and the completed original on failure. Separately, the owner directly ordered the post-review verification off by default (recorded in the private owner amendment, binding for this round): the shipped `post_llm_verification` is now `false` — a reversible explicit operator default. With the default `false`, after EVERY structural guard, a structurally safe local proposal is accepted without corpus evidence under the fixed honest `accepted-llm-proposal` label; explicit `true` keeps the strict corpus-based linguistic approval at both stages unchanged, and NO guard or acceptance logic was changed. The contracts are in §9, §10 and §11; the revision record is §18.13.
+Revision 2.12 adds the opt-in COLESLAW domain repair routes and a configurable process-wide external-reviewer concurrency bound, over the schema-v2 COLESLAW index of the same order. The same immutable startup TOML snapshot may carry an optional `[grammar]` table (exact boolean, shipped `false`; enabling it requires the enabled `[gams]` + `[coleslaw]` routes and a schema-v2 index, all validated before any bind with the fixed content-free refusals, no fallback): the validated read-only index is opened ONCE before bind and the bounded demonstrated grammar route runs over the SAME immutable original and protection proof — the six demonstrated constructions (numeral, adjective, determiner, preposition, participle, coordinated participle), each with a bounded same-lemma ranked option set (0–4, structurally re-bounded, never the original; no attestation of the whole new phrase required), the demonstrated compatibility vetoes (agreement, dominant verb reading, dual reading), the comma-ambiguity veto and the protected-gap/protected-unit abstentions — and a demonstrated disagreement becomes ONE exact original-slice candidate at the fixed score 1.1 (above every legacy score) whose options ride ONLY in the GaMS `moznosti` array. Separately, an optional `[foreign]` table (exact boolean, shipped `false`; requires the enabled `[gams]` + `[coleslaw]` routes, a schema-v2 index and the eight operator resource paths — five regular files (Hunspell binary, Croatian and Slovenian aff/dic pairs) and two directories (Apertium) — all naming existing resources, validated before bind) adds the demonstrated Hunspell + Apertium foreign-word route: bounded local subprocesses only (argv arrays, never a shell, one isolated word per call, bounded stdout, hard timeout), with `hbs-slv` translation options (Croatian-dictionary-known, Slovenian-dictionary-unknown, differing from the original) plus attested close spellings for court-index-unknown words. Both domain routes merge into the unchanged deterministic selection (score sort, strict non-overlap, length-scaled maximum) AFTER the COLESLAW pass; a surviving grammar-route edit additionally survives composed validation only if the route re-derives its replacement for the exact rebased slice in the composed view (the view excludes the record's own edit, so a standalone fix is never self-defeating); an operational lookup/tool failure fails closed with a fixed content-free label and the exact completed original, and every non-domain construction keeps the pre-051-a detector call byte-identical. Finally, the `[review]` policy gains the twelfth exact positive-integer key `review_max_concurrency` (shipped default 1): the process-wide bound on SIMULTANEOUS external reviewer requests across ALL client requests and BOTH review routes. At the shipped default 1 the historical strictly-sequential behavior is preserved byte-for-byte (at most one batch in flight); at a value above 1 the independent batches — all client requests, both routes and the independent batches of ONE completed answer — share the process-wide slots: a slot is acquired for the WHOLE owned exchange (including its bounded transport timeout) and released in a `finally` on success, error and cancellation, so a failed or cancelled exchange never leaks a slot; the response dispatches its batches concurrently via a response-local bounded executor (a further batch never starts while all configured slots are held; a post-slot pre-dispatch cancellation check starts no new owned exchange) while the records are reassembled in ORIGINAL submission order (the deterministic application order is a property of the engine, never of the slot holder); the review budgets, per-exchange deadlines, streaming semantics and the request-local attempt ledger (now per-exchange attribution) are unchanged, and zero, negative, boolean or non-integer values refuse startup with a fixed content-free reason. The contracts are in §9, §10, §12 and §14; the revision record is §18.14.
 
-The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B sequential fresh isolated same-model batch-v1 requests, one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
+The 2.3 length-scaled review — frozen-original CPU pass, allowance B = ceil(N / characters_per_call) (characters_per_call default 1,024: 0 for empty, B ≤ 32 at the default analysis gate), up to B fresh isolated same-model batch-v1 requests (sequential at the shipped concurrency default), one immutable per-instance `[review]` policy loaded once at startup, reviewer-only wire effort `reasoning = { "effort": … }` defaulting to `low` — is retained, as are exact original spans, mandatory pinned Pandoc, strict independent acceptance, one composed validation, admission, evidence quotas, envelopes and failure semantics; any batch preparation/transport/structural/incomplete failure still stops later batches and returns the completed original answer text (defined-location logprobs removal still applies), and the request-local ledger still counts actual owned dispatch attempts 0..B with known-or-unknown aggregate usage. This is a D0 owner-directed default-enabled linguistic-verification option under the pinned order; the change-control law is in [§18](#18-change-control-and-revision-record).
 
 On this page: [Purpose](#1-purpose-and-scope) · [Boundary](#2-system-boundary) ·
 [Invariants](#3-fixed-product-invariants) · [Components](#4-components-and-module-ownership)
@@ -164,7 +164,7 @@ modules below are the current runtime boundaries in `concept-verification/`:
 | Protection | `pandoc_protection.py` | The owned Pandoc child (pre-allocated `Popen`) and the granted/denied intervals; never renders the answer |
 | Detection | `runtime_detection.py` | Bounded original-coordinate targets; the selection maximum is the length-scaled B × targets_per_call (no hidden fixed cap) |
 | Corpus | `runtime_corpus.py` | A strictly read-only index handle, opened only after the completed answer is admitted to analysis and closed on every path |
-| Review | `review_policy.py`, `batch_review.py`, `qwen_client.py`, `review_transport.py` | The immutable per-instance review policy (loaded once before listener/model/corpus work), the batch-v1 body and the sequential fresh batch requests (owned child/IPC transport carrying the configured caps); never writes files or mutates conversation state |
+| Review | `review_policy.py`, `batch_review.py`, `qwen_client.py`, `review_transport.py` | The immutable per-instance review policy (loaded once before listener/model/corpus work), the batch-v1 body and the fresh batch requests (sequential at the shipped concurrency default; owned child/IPC transport carrying the configured caps); never writes files or mutates conversation state |
 | Acceptance and patch | `runtime_acceptance.py`, `composed_validation.py`, `repair.py` | Strict lexical acceptance, composed group recheck, exact patch |
 | Details | `repair_details.py` | The §13.1 automatic contract: the exact final-edit ledger proof (composition, arithmetic offsets, delivered-slice recheck), bounded size construction, the fixed unavailable objects and the single root field; pure module, no I/O or state |
 | Delivery | handler worker in `proxy.py` | The final response under the delivery budget; the only place that turns a cancellation into the quiet abort |
@@ -180,7 +180,7 @@ flowchart TD
     c["3 Cancellation scope<br/>over exact socket"]
     d["4 Main hop<br/>forward, bounded capture<br/>(stream: §5.3 early prefix)"]
     e["5 CPU analysis<br/>Pandoc spans, detection"]
-    f["6 Review hop<br/>sequential fresh batches, optional"]
+    f["6 Review hop<br/>fresh batches, slot-bounded<br/>(sequential default), optional"]
     g["7 Acceptance and patch<br/>strict, exact spans"]
     h["8 Delivery<br/>bounded emission"]
     i["Read-only index"]
@@ -655,14 +655,56 @@ calls. The default `None` index keeps every call byte-identical to the
 pre-050-a detector, and the selection, cap and non-overlap semantics above
 are unchanged.
 
+Optional COLESLAW domain repair routes (order 051-a). The same immutable
+startup snapshot may carry the optional `[grammar]` and `[foreign]` tables
+(both exact booleans, both shipped `false`; both require the enabled `[gams]`
+and `[coleslaw]` routes and a schema-v2 index, and `[foreign]` additionally
+requires its eight operator resource paths to name existing resources — all
+validated EQUALLY before any bind with the same fixed content-free refusals:
+no fallback, no partial enablement).  When `[grammar]` is active, the
+validated read-only `ColeslawIndex` is opened ONCE before bind and the bounded
+demonstrated grammar route (`grammar_detection.py`) runs over the SAME
+immutable original and protection proof as the detector: the six demonstrated
+constructions (numeral, adjective, determiner, preposition, participle,
+coordinated participle) each produce, for a demonstrated disagreement, ONE
+exact original-slice candidate at the fixed `GRAMMAR_SCORE` 1.1 — above every
+legacy score, index support deciding its ranking — carrying the bounded
+same-lemma ranked options (0–4, each word alphabetic, case-adapted per unit,
+structurally re-bounded, never the original; no attestation of the whole new
+phrase is required) and the route label in its evidence.  The demonstrated
+vetoes apply: compatible or ambiguous readings (agreement, dominant verb
+reading, dual reading) produce nothing; the comma-ambiguity veto refuses a
+modifier that may agree with the pre-comma noun; a protection interval over
+the exact gap between pair tokens or over a target unit is respected — the
+route never targets across a protected gap and never rewrites a protected
+unit.  When `[foreign]` is active, the demonstrated foreign-word route
+(`foreign_detection.py`) uses the operator's startup-validated Hunspell/
+Apertium resources through bounded local subprocesses only (argv arrays, never
+a shell, one isolated word per call, bounded stdout, hard timeout): an
+eligible court-index-unknown word gains its `hbs-slv` translation option
+(Croatian-dictionary-known, Slovenian-dictionary-unknown, differing from the
+original) and its attested close spellings.  Both routes' candidates merge
+into the unchanged deterministic selection AFTER the COLESLAW pass and BEFORE
+ranking — the score sort, strict non-overlap and the length-scaled maximum of
+stage 4 above — and their options are carried NOWHERE except the GaMS route's
+`moznosti` array (§10), empty on every other route (the Qwen wire stays
+byte-identical).  An operational lookup/tool failure (SQLite/OS/index/tool
+errors only; other exceptions propagate) fails closed with the fixed
+content-free `GRAMMAR_LOOKUP_FAILED` / `FOREIGN_TOOL_FAILED` labels: the exact
+completed original, zero review calls.  The default (both routes disabled)
+keeps every detector call byte-identical to the pre-051-a path, and the
+selection, cap and non-overlap semantics are unchanged.
+
 ## 10. Isolated Qwen review
 
-Up to **B sequential versioned, occurrence-addressed reviewer batches**
-(`batch-v1`) run per completed eligible answer, where B is the length-scaled
-call allowance from §9. Each batch is a **fresh, isolated, non-streaming**
+Up to **B versioned, occurrence-addressed reviewer batches** (`batch-v1`)
+run per completed eligible answer, where B is the length-scaled call
+allowance from §9 (the batches run sequentially at the shipped concurrency
+default; the process-wide bound below may raise the in-flight maximum). Each batch is a **fresh, isolated, non-streaming**
 same-model request containing the compact instructions plus exactly one
 serialized JSON object of that batch's targets and their bounded context; at
-most one batch is in flight, all batches refer to the **same immutable
+the shipped default at most one batch is in flight, all batches refer to the
+**same immutable
 original** (never the progressively edited answer), and there is no retry,
 no second generative pass, no tools, no `previous_response_id`, no
 main-history linkage, and no recursion through the public repair endpoint.
@@ -683,7 +725,7 @@ winning when set and validated equally before bind; the deadline is
 re-anchored per batch, and the summed per-batch waiting budget (at most
 B × timeout) is a summed per-call budget, not an overall request deadline.
 
-The policy is one **immutable per-instance** object of eleven operator
+The policy is one **immutable per-instance** object of twelve operator
 `[review]` keys, loaded once before any listener, model or corpus work from
 `CONCEPT_CONFIG` (when set) or ONLY the shipped adjacent
 `repair-proxy.toml` — no historical or directory search, no hot reload.
@@ -717,6 +759,36 @@ fall back. File edits affect a restart or new instance, with no hot reload
 or templating. The active instruction has no Python literal fallback. The
 target JSON framing, response schema and all structural, exact-span and
 configured limits remain mandatory independently of the instruction text.
+
+Process-wide reviewer concurrency (order 051-a). The twelfth `[review]`
+field is the exact positive integer `review_max_concurrency` (shipped default
+1): the process-wide maximum number of SIMULTANEOUS external reviewer
+requests in this proxy process, across ALL client requests and BOTH review
+routes (the built-in Qwen route and the opt-in GaMS route), through the
+single structural reviewer interface — the selected route reviewer is wrapped
+ONCE at startup in the slot bound. At the shipped default 1 the historical
+strictly-sequential behavior is preserved byte-for-byte: at most one batch in
+flight, no new dispatch while one is held. At a value above 1 (for example 2
+for the Titan pool operator setting) the independent batches — all client
+requests, both routes and the independent batches of ONE completed answer —
+share the process-wide slots: one slot is acquired for the WHOLE owned
+exchange (including its bounded per-exchange transport timeout) and released
+in a `finally` on success, on any error and on cancellation, so a failed or
+cancelled exchange never leaks a slot. The response dispatches its batches
+concurrently via a response-local bounded executor (at most `min(bound, batch
+count)` workers); a further batch never starts while all configured slots are
+held, and a dedicated post-slot pre-dispatch cancellation check starts no new
+owned exchange between the engine's pre-dispatch check and the transport. The
+DETERMINISTIC application order is a property of the engine: the records are
+reassembled and committed in ORIGINAL submission order, never in slot-holder
+order, and the first failure in submission order decides the response outcome
+exactly as in the sequential path; every dispatched batch (including after the
+first failure) completes and is accounted at its real cost in the
+request-local ledger, now attributed per owned exchange so concurrent
+dispatches are never double-counted. The review budgets, per-exchange
+deadlines, batch bounds, streaming semantics and failure semantics are
+unchanged; zero, negative, boolean or non-integer values refuse startup with a
+fixed content-free reason.
 
 Each batch request carries the reviewer-only wire field
 `reasoning = { "effort": … }` exactly as configured; the default is `low`.
@@ -856,7 +928,13 @@ structurally valid conflict group survives even without replacement corpus
 rows. ALL mapping, rebasing, stale-neighbor, barrier, protection and
 whole-token proofs, and the combined exact-patch validation, stay mandatory
 in both post-LLM-verification modes; each named proof is an all-true
-`[protection]` default (§7.1), and this function is never skipped.
+`[protection]` default (§7.1), and this function is never skipped. A
+surviving grammar-route edit (order 051-a) additionally survives ONLY if the
+route re-derives its replacement for the exact rebased slice in the composed
+validation view — the view excludes the record's own edit, so a standalone fix
+is never self-defeating; only genuinely interacting groups are bitten, and a
+surviving replacement the view no longer positively supports is rejected with
+the group rebuilt from the original.
 
 The final text is composed from untouched original slices plus approved
 replacements. Text equality and HTTP-byte equality are distinct: with no change
@@ -988,7 +1066,7 @@ defaults; an invalid default fails startup before any bind allocation):
 | Reviewer whole exchange | file `timeout_seconds`; `CONCEPT_REVIEWER_TIMEOUT` override | 15 s | one monotonic deadline per batch, re-anchored per batch |
 | Accepted-connection admission | fixed | 1 active + 16 waiting, 2 s wait | admission queue |
 | Analysis eligibility | fixed | 32,768 code points / 131,072 UTF-8 bytes | optional analysis gate |
-| Reviewer batch | policy file (defaults shown) | ≤1 target/call (operator-configurable `targets_per_call`), 240 cp context, ≤16,384 prompt cp, ≤1,536 output tokens, ≤32,768 request/response bytes (1..4,294,967,295); fixed: ≤128 target cp, 8 replacement words, ≤128 replacement cp, 8,192 cp proposal JSON | batch bounds |
+| Reviewer batch | policy file (defaults shown) | ≤1 target/call (operator-configurable `targets_per_call`), 240 cp context, ≤16,384 prompt cp, ≤1,536 output tokens, ≤32,768 request/response bytes (1..4,294,967,295); fixed: ≤128 target cp, 8 replacement words, ≤128 replacement cp, 8,192 cp proposal JSON; concurrent in-flight batches ≤ `review_max_concurrency` (shipped 1 = sequential) | batch bounds |
 | Pandoc | fixed | ≤1,000,000 input bytes, ≤32,000,000 output bytes, 10 s, finite node limits | structural protection |
 
 Overall request deadlines are not implemented; each phase clock is independent
@@ -1247,3 +1325,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Optional `[coleslaw]` selection in the same immutable TOML snapshot (requires enabled `[gams]` + nonblank `index_path`, pre-bind validation), the read-only schema-validated COLESLAW index opened ONCE before bind, the pre-ranking detector pass (agreement-phrase candidate at fixed 1.1 above every legacy score, close-spelling word alternatives, one bounded lookup per eligible unit, explicit open-gap proof, fixed content-free fail-closed label), the alternatives carried ONLY in the GaMS `moznosti` array (§10), the §9/§10 contract notes, and the shipped `post_llm_verification` default flipped to `false` (§10/§11; explicit `true` unchanged, no guard or acceptance logic changed). |
 | Preserved | Built-in Qwen Responses flow and its byte-identical wire; the no-index detector call shape and all legacy scores; all-true protection defaults; explicit-true strict corpus approval at both stages; historical revision records 18.1–18.12, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
 | Projections and evidence | A-CONFIG-01/map/manifest/GFI and exact byte measurements synchronized against the same accepted 2.10 base; focused real-chain detection, wire, integration and entrypoint checks are actual and source-bound, final CI recorded independently. No future pass claim. |
+
+### 18.14 Current revision (2.12, 2026-12-14)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `6cc90d5fcc3c6ce986c50cd210e42c5624015408` |
+| Prior architecture | 2.11, SHA-256 `9dc12a97a6ea30b976f7400c8fba0f99eeb98b8a5324fd1533a6a82d5fc0a31b` |
+| Authority and class | Owner: implement the tested grammar pipeline and configurable external model concurrency (order 051-a; the owner request and private prototype measurements are recorded in the order metadata); D0 reversible opt-in behavior and bounded concurrency. |
+| Bounded change | Optional `[grammar]`/`[foreign]` opt-ins in the same immutable TOML snapshot (both exact booleans, shipped false; both require the enabled [gams] + [coleslaw] routes and a schema-v2 index, [foreign] additionally the eight operator resource paths naming existing resources — all pre-bind validated with the fixed content-free refusals, no fallback); the demonstrated six-construction grammar route (same-lemma ranked options without whole-phrase attestation, demonstrated compatibility and comma vetoes, protected-gap/protected-unit abstentions, re-derivation recheck in the composed view) and the demonstrated Hunspell + Apertium foreign-word route (bounded local subprocesses only, hbs-slv translation options plus attested close spellings), both merged into the unchanged deterministic selection with their options carried ONLY in the GaMS moznosti array (§9/§10/§12); the twelfth [review] exact positive integer key review_max_concurrency (shipped default 1 = the historical strictly-sequential behavior byte-for-byte; above 1 = process-wide simultaneous external reviewer request slots shared by ALL client requests, BOTH review routes and the independent batches of ONE completed answer, per-exchange acquisition and release including on error and cancellation, post-slot pre-dispatch cancellation check, deterministic original-submission-order reassembly, per-exchange attempt attribution) (§10/§14); the shipped repair-proxy.toml comment aligned to the actual concurrent-dispatch semantics; no guard, acceptance, wire, budget or failure-semantics change beyond the stated opt-ins. |
+| Preserved | Built-in Qwen Responses flow and its byte-identical wire; the no-index/no-domain detector call shape and all legacy scores; the schema-v1 legacy index behavior; all-true protection defaults; explicit-true strict corpus approval at both stages; historical revision records 18.1–18.13, PLAN/CRITICAL, exact original-span acceptance, review budgets, envelopes and failure semantics. |
+| Projections and evidence | A-DETECT-01/A-ACCEPT-02/A-LIMIT-01/A-CONFIG-01, DISTILLATION-MAP and MANIFEST with exact byte measurements synchronized (the compact projection kept at its exact prior byte count); focused route, foreign, concurrency, integration, startup and regression checks are actual and source-bound under the pinned Pandoc, alongside the independent real sample100 v2-index route validation and the real-index RepairEngine smoke recorded by the coordinating pane in the private workorder directory; final CI recorded independently. No future pass claim. |

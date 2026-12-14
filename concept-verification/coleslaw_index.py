@@ -48,7 +48,30 @@ Runtime contract:
   >= 2 distinct documents (hapax alternatives are excluded).  The
   original form is never returned.
 
-Both methods are pure lookups over the index; they never contact the
+Schema v2 (order 051-a, R1) extends the aggregate with the grammar
+route's evidence: per-(lemma, UPOS, form, features) attestation
+distributions (``lemma_forms``) and adjacent (left-tag, right-tag)
+pattern frequencies (``pattern_stats``).  The v1 contract above is
+unchanged: a v1 index still opens, validates and serves
+``word``/``phrase`` exactly as before; on a v1 index the v2 lookups
+raise :class:`ColeslawIndexError` with the fixed label ``index
+extension is unavailable`` (explicit - no silent degradation).  The
+v2 lookups are:
+
+- ``form_stats(form) -> tuple[int, int] | None`` - (occurrences,
+  documents) of one casefolded lowercase form (v1 AND v2).
+- ``analyses(form) -> tuple[LemmaForm, ...]`` - every stored
+  lemma/UPOS/feature row of one form, hard-capped (v2).
+- ``inflections(lemma, upos, *, case, gender, number, verbform,
+  min_occurrences, limit) -> tuple[LemmaForm, ...]`` - bounded
+  alternative inflections of ONE (lemma, upos); ``None`` feature
+  filters are wildcards; ranking is attestation count then form; the
+  whole new phrase is NEVER required to be attested (v2).
+- ``pattern_count(left, right) -> int`` - exact (left-tag, right-tag)
+  pattern frequency; a missing pattern is 0 (v2).
+- ``schema_version`` - the accepted version (1 or 2).
+
+All methods are pure lookups over the index; they never contact the
 network and never see raw document text.
 """
 
@@ -58,10 +81,15 @@ import contextlib
 import sqlite3
 import stat
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 COLESLAW_INDEX_FORMAT = "coleslaw-index"
-COLESLAW_SCHEMA_VERSION = 1
+# v1 = the 050 word/phrase aggregate; v2 = v1 plus the lemma/POS/form/
+# feature distributions and pattern frequencies (order 051-a, R1).
+COLESLAW_SCHEMA_VERSION = 2
+_SUPPORTED_SCHEMA_VERSIONS = ("1", "2")
 
 # Bounded option surface (order 050-a, R2).
 MAX_OPTIONS = 4
@@ -84,6 +112,12 @@ WORD_MAX_DOCS = 1
 WORD_MIN_DOCS = 2
 # Bound the variant generation of .word by the target length.
 WORD_MAX_FORM_CODEPOINTS = 32
+# Hard row cap for analyses() (per-form rows are small; the cap makes
+# the bound explicit).
+ANALYSES_MAX_ROWS = 64
+# Bounded inflection lookups: default fetch and hard cap.
+INFLECTIONS_DEFAULT_LIMIT = 16
+INFLECTIONS_MAX_LIMIT = 32
 
 # Exact table schema the constructor validates before bind.
 _WORD_STATS_COLUMNS = (
@@ -92,6 +126,15 @@ _WORD_STATS_COLUMNS = (
 _PAIR_STATS_COLUMNS = (
     "left_form", "right_form", "occurrences", "documents",
     "left_lemma", "right_lemma", "cng",
+)
+_LEMMA_FORMS_COLUMNS = (
+    "form", "lemma", "upos", "case", "gender", "number",
+    "verbform", "degree", "occurrences", "documents",
+)
+_PATTERN_STATS_COLUMNS = (
+    "left_upos", "left_case", "left_gender", "left_number",
+    "left_verbform", "right_upos", "right_case", "right_gender",
+    "right_number", "right_verbform", "occurrences",
 )
 
 # Lowercase letters for the single-edit variant generator (Slovenian base
@@ -107,6 +150,48 @@ _CNG_KEYS = ("Case", "Gender", "Number")
 
 class ColeslawIndexError(ValueError):
     """Bounded rejection of the optional COLESLAW index."""
+
+
+@dataclass(frozen=True)
+class LemmaForm:
+    """One attested (form, lemma, UPOS, features) row (schema v2).
+
+    Missing features are ``None``; ``occurrences`` is the attestation
+    count of this exact row and ``documents`` the distinct-document
+    support."""
+
+    form: str
+    lemma: str
+    upos: str
+    case: str | None
+    gender: str | None
+    number: str | None
+    verbform: str | None
+    degree: str | None
+    occurrences: int
+    documents: int
+
+
+@dataclass(frozen=True)
+class PatternTag:
+    """One side of an adjacent pattern (schema v2): UPOS plus the
+    present Case/Gender/Number/VerbForm features (``None`` = absent)."""
+
+    upos: str
+    case: str | None = None
+    gender: str | None = None
+    number: str | None = None
+    verbform: str | None = None
+
+
+# One bounded inflection row: (form, feats, occurrences) where feats is
+# (Case, Gender, Number, VerbForm, Degree) - the candidate form's
+# features for the caller's agreement match (order 051-a interface
+# amendment; the prototype tag minus its UPOS, which the caller
+# supplies as the group key).
+Inflection = tuple[
+    str, tuple[str | None, str | None, str | None, str | None, str | None], int
+]
 
 
 def cng_of(feats: str | None) -> str | None:
@@ -211,7 +296,8 @@ class ColeslawIndex:
                 raise ColeslawIndexError("index schema is not acceptable") from exc
             if meta.get("index_format") != COLESLAW_INDEX_FORMAT:
                 raise ColeslawIndexError("index format is not acceptable")
-            if meta.get("schema_version") != str(COLESLAW_SCHEMA_VERSION):
+            version = meta.get("schema_version")
+            if version not in _SUPPORTED_SCHEMA_VERSIONS:
                 raise ColeslawIndexError("index version is not acceptable")
             tables = {
                 row[0]
@@ -229,6 +315,23 @@ class ColeslawIndex:
             )
             if word_columns != _WORD_STATS_COLUMNS or pair_columns != _PAIR_STATS_COLUMNS:
                 raise ColeslawIndexError("index columns are not acceptable")
+            if version == "2":
+                if not {"lemma_forms", "pattern_stats"} <= tables:
+                    raise ColeslawIndexError("index tables are not acceptable")
+                lemma_columns = tuple(
+                    row[1]
+                    for row in connection.execute("PRAGMA table_info(lemma_forms)")
+                )
+                pattern_columns = tuple(
+                    row[1]
+                    for row in connection.execute("PRAGMA table_info(pattern_stats)")
+                )
+                if (
+                    lemma_columns != _LEMMA_FORMS_COLUMNS
+                    or pattern_columns != _PATTERN_STATS_COLUMNS
+                ):
+                    raise ColeslawIndexError("index columns are not acceptable")
+            self._schema_version = int(version)
         except ColeslawIndexError:
             raise
         except sqlite3.Error as exc:
@@ -354,3 +457,164 @@ class ColeslawIndex:
                 # observed noun's supported morphology.
                 options.append(f"{left_form} {right_key}")
         return tuple(options[:MAX_OPTIONS])
+
+    # ------------------------------------------------------------------
+    # Schema v2 lookups (order 051-a, R1): the grammar route's
+    # evidence.  v1 indexes refuse them explicitly (no silent
+    # degradation); form_stats is the one v2 addition that also works
+    # on v1 (pure word_stats).
+    # ------------------------------------------------------------------
+
+    @property
+    def schema_version(self) -> int:
+        """The accepted schema version of the bound index (1 or 2)."""
+        return self._schema_version
+
+    def _require_v2(self) -> None:
+        if self._schema_version < 2:
+            raise ColeslawIndexError("index extension is unavailable")
+
+    def form_stats(self, form: str) -> tuple[int, int] | None:
+        """(occurrences, documents) of one casefolded lowercase form.
+
+        ``None`` for an unknown or non-lexical form.  A statistics
+        lookup (casefolds; unlike the suggestion methods it does not
+        abstain on capitalized input).  Available on v1 and v2.
+        """
+        if type(form) is not str:
+            raise TypeError("form must be a string")
+        key = form.casefold()
+        if not _is_lexical(key) or len(key) > WORD_MAX_FORM_CODEPOINTS:
+            return None
+        with contextlib.closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT occurrences, documents FROM word_stats WHERE form = ?",
+                (key,),
+            ).fetchone()
+        return (row[0], row[1]) if row is not None else None
+
+    @staticmethod
+    def _lemma_form(row: tuple[Any, ...]) -> LemmaForm:
+        return LemmaForm(
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
+            row[8], row[9],
+        )
+
+    def analyses(self, form: str) -> tuple[LemmaForm, ...]:
+        """Every stored (lemma, UPOS, features) row of one form (v2).
+
+        Deterministic order (lemma, upos, case, gender, number,
+        verbform, degree, -occurrences), hard-capped at
+        ``ANALYSES_MAX_ROWS``.  Exactly-lowercase lexical input only
+        (as ``word``); v1 refuses with the fixed label.
+        """
+        if type(form) is not str:
+            raise TypeError("form must be a string")
+        if form != form.casefold() or not _is_lexical(form) \
+                or len(form) > WORD_MAX_FORM_CODEPOINTS:
+            return ()
+        self._require_v2()
+        with contextlib.closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT form, lemma, upos, \"case\", gender, number, "
+                " verbform, degree, occurrences, documents FROM lemma_forms"
+                " WHERE form = ? ORDER BY lemma ASC, upos ASC, \"case\" ASC,"
+                " gender ASC, number ASC, verbform ASC, degree ASC,"
+                " occurrences DESC, form ASC LIMIT ?",
+                (form, ANALYSES_MAX_ROWS),
+            ).fetchall()
+        return tuple(self._lemma_form(row) for row in rows)
+
+    def inflections(
+        self,
+        lemma: str,
+        upos: str,
+        *,
+        case: str | None = None,
+        gender: str | None = None,
+        number: str | None = None,
+        verbform: str | None = None,
+        min_occurrences: int = 2,
+        limit: int = INFLECTIONS_DEFAULT_LIMIT,
+    ) -> tuple[Inflection, ...]:
+        """Bounded alternative inflections of ONE (lemma, upos) (v2).
+
+        Returns at most ``limit`` ``(form, feats, occurrences)`` triples
+        (capped at ``INFLECTIONS_MAX_LIMIT``) where ``feats`` is
+        ``(Case, Gender, Number, VerbForm, Degree)`` of the candidate
+        form.  ``None`` feature filters are wildcards (no constraint);
+        non-``None`` filters match exactly and therefore never match
+        a stored NULL.  Rows need ``occurrences >=
+        min_occurrences``; order is (-occurrences, form, case, gender,
+        number, verbform, degree).  The attestation of the whole new
+        phrase is never required; the caller ranks further.  v1 refuses
+        with the fixed label.
+        """
+        if type(lemma) is not str or type(upos) is not str:
+            raise TypeError("lemma and upos must be strings")
+        for value in (case, gender, number, verbform):
+            if value is not None and type(value) is not str:
+                raise TypeError("feature filters must be strings or None")
+        if type(min_occurrences) is not int or type(limit) is not int:
+            raise TypeError("min_occurrences and limit must be ints")
+        if min_occurrences < 1:
+            raise ValueError("min_occurrences must be >= 1")
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if not lemma or not upos:
+            return ()
+        self._require_v2()
+        bounded_limit = min(limit, INFLECTIONS_MAX_LIMIT)
+        sql = (
+            "SELECT form, \"case\", gender, number, verbform, degree,"
+            " occurrences FROM lemma_forms"
+            " WHERE lemma = ? AND upos = ? AND occurrences >= ?"
+        )
+        params: list[Any] = [lemma, upos, min_occurrences]
+        for column, value in (
+            ("case", case),
+            ("gender", gender),
+            ("number", number),
+            ("verbform", verbform),
+        ):
+            if value is None:
+                continue  # wildcard: no constraint
+            sql += f' AND \"{column}\" = ?'
+            params.append(value)
+        sql += (
+            " ORDER BY occurrences DESC, form ASC, \"case\" ASC, gender ASC,"
+            " number ASC, verbform ASC, degree ASC LIMIT ?"
+        )
+        params.append(bounded_limit)
+        with contextlib.closing(self._connect()) as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return tuple(
+            (row[0], (row[1], row[2], row[3], row[4], row[5]), row[6])
+            for row in rows
+        )
+
+    def pattern_count(self, left: PatternTag, right: PatternTag) -> int:
+        """Exact (left-tag, right-tag) adjacent pattern frequency (v2).
+
+        ``None`` features match stored NULLs; a missing pattern is 0.
+        Wildcard matching over a bounded candidate tag set is the
+        caller's job.  v1 refuses with the fixed label.
+        """
+        if type(left) is not PatternTag or type(right) is not PatternTag:
+            raise TypeError("arguments must be PatternTag")
+        self._require_v2()
+        params = (
+            left.upos, left.case, left.gender, left.number, left.verbform,
+            right.upos, right.case, right.gender, right.number,
+            right.verbform,
+        )
+        with contextlib.closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT occurrences FROM pattern_stats WHERE"
+                " left_upos IS ? AND left_case IS ? AND left_gender IS ?"
+                " AND left_number IS ? AND left_verbform IS ? AND"
+                " right_upos IS ? AND right_case IS ? AND right_gender IS ?"
+                " AND right_number IS ? AND right_verbform IS ?",
+                params,
+            ).fetchone()
+        return row[0] if row is not None else 0

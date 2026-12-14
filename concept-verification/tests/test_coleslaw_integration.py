@@ -107,6 +107,8 @@ def _index_db(root: Path, *, with_pair: bool = True) -> Path:
     is a hapax whose one-insertion form ``zapisano`` is attested in
     several documents.  ``with_pair=False`` removes the agreeing pair
     row (valid abstention control)."""
+    # Legacy v1 layout: declared as schema 1, which the v2 reader
+    # still accepts (order 051-a).
     db = root / "coleslaw-index.sqlite"
     connection = sqlite3.connect(db)
     connection.executescript(
@@ -119,7 +121,7 @@ def _index_db(root: Path, *, with_pair: bool = True) -> Path:
             right_lemma TEXT, cng TEXT);
         INSERT INTO meta VALUES
             ('index_format', '{coleslaw_index.COLESLAW_INDEX_FORMAT}'),
-            ('schema_version', '{coleslaw_index.COLESLAW_SCHEMA_VERSION}');
+            ('schema_version', '1');
         INSERT INTO word_stats VALUES
             ('novo', 10, 3, 1, 'ADJ', 'nov', 'Case=Nom|Gender=Fem|Number=Sing'),
             ('novi', 50, 10, 1, 'ADJ', 'nov', 'Case=Nom|Gender=Masc|Number=Sing'),

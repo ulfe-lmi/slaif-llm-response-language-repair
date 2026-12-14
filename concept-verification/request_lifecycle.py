@@ -332,7 +332,14 @@ class CancellationScope:
         # an interrupted exchange is distinguished from a pre-dispatch
         # cancellation and sequential batches are counted 0..B at the
         # real owned dispatch boundary.
-        self._review_dispatch_attempts = 0
+        # Per-thread attempt ledger (order 051-a, R4): concurrent
+        # exchanges mark on their OWN threads, so the per-batch
+        # attribution must read the dispatching thread's count only;
+        # a request-wide delta read late would attribute concurrent
+        # attempts to the wrong batch.  The lock guards every
+        # access (behavior-neutral for sequential batches).
+        self._review_dispatch_attempts: dict[int, int] = {}
+        self._review_dispatch_attempts_lock = threading.Lock()
 
     def cancelled(self) -> bool:
         """Whether a disconnect was observed for this request."""
@@ -340,20 +347,40 @@ class CancellationScope:
 
     def mark_review_dispatch_attempted(self) -> None:
         """Record one attempted owned reviewer dispatch (no-op-safe)."""
-        self._review_dispatch_attempts += 1
+        ident = threading.get_ident()
+        with self._review_dispatch_attempts_lock:
+            self._review_dispatch_attempts[ident] = (
+                self._review_dispatch_attempts.get(ident, 0) + 1
+            )
 
     def review_dispatch_attempted(self) -> bool:
         """Whether any owned reviewer dispatch was actually attempted.
 
         The historical boolean interface is retained; the count itself
         is exposed by :meth:`review_dispatch_attempts`."""
-        return self._review_dispatch_attempts > 0
+        with self._review_dispatch_attempts_lock:
+            return sum(self._review_dispatch_attempts.values()) > 0
 
     def review_dispatch_attempts(self) -> int:
         """The actual attempted-dispatch count for this request (0 for
         a pre-dispatch cancellation; one per owned exchange actually
-        attempted, including mid-call cancellation/transport failure)."""
-        return self._review_dispatch_attempts
+        attempted, including mid-call cancellation/transport failure).
+        Under concurrent dispatch the total is the sum over the
+        dispatching threads (each exchange marks exactly once on its
+        own thread)."""
+        with self._review_dispatch_attempts_lock:
+            return sum(self._review_dispatch_attempts.values())
+
+    def review_dispatch_attempts_current_thread(self) -> int:
+        """The attempted-dispatch count recorded on the CURRENT thread
+        (order 051-a, R4): the per-batch attribution of the concurrent
+        dispatch reads this thread's count around its own exchange
+        only, so concurrent exchanges can never be attributed to each
+        other."""
+        with self._review_dispatch_attempts_lock:
+            return self._review_dispatch_attempts.get(
+                threading.get_ident(), 0
+            )
 
     def raise_if_cancelled(self) -> None:
         """Raise the dedicated contained exception at a phase boundary."""

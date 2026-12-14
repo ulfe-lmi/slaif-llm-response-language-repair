@@ -3,12 +3,12 @@ Composed-result validation for individually accepted edits."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from detector import Candidate, Token, tokenize
-from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from protected import Interval
+from protection_policy import DEFAULT_PROTECTION_POLICY, ProtectionPolicy
 from qwen_client import Proposal
 from runtime_acceptance import accept
 
@@ -50,6 +50,14 @@ class ComposedRecord:
     ``replacement`` is the accepted nonempty string and
     ``decision_index`` locates the engine decision record this edit
     produced.
+
+    ``domain_route`` / ``domain_options`` (order 051-a, R2) are the
+    demonstrated domain-route recheck marks: set ONLY on the opt-in
+    grammar/foreign route, ``domain_route`` names the route and
+    ``domain_options`` carries the route's bounded options exactly as
+    derived at detection time (the default ``None`` marks a
+    non-domain edit and keeps every historical construction
+    unchanged).
     """
 
     decision_index: int
@@ -61,6 +69,8 @@ class ComposedRecord:
     right: str | None
     left_bounds: tuple[int, int] | None
     right_bounds: tuple[int, int] | None
+    domain_route: str | None = None
+    domain_options: tuple[str, ...] | None = None
 
 
 def _shift(edits: Sequence[tuple[int, int, str]], position: int) -> int:
@@ -153,6 +163,10 @@ def _revalidate(
     *,
     post_llm_verification: bool = True,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+    domain_recheck: Callable[
+        [str, Sequence[Interval], int, int], tuple[str, ...]
+    ]
+    | None = None,
 ) -> bool:
     """Re-run the actual acceptance checks for one record on the
     validation view - the original with the exact ``others`` edits
@@ -244,7 +258,23 @@ def _revalidate(
         post_llm_verification=post_llm_verification,
         protection=protection,
     )
-    return decision.accepted
+    if not decision.accepted:
+        return False
+    # The demonstrated recheck after interacting edits (order 051-a,
+    # R2): a domain-route edit whose bounded options were positively
+    # derived at detection time must still be positively supported by
+    # the composed view - the route re-derives the options for the
+    # exact rebased slice (a bounded lookup, never a generative pass)
+    # and the accepted replacement must remain among them; otherwise
+    # the record is rejected with its interacting group and the group
+    # is rebuilt from the immutable original.  A non-domain edit (or a
+    # domain edit without the recheck hook) keeps the historical
+    # behavior exactly.
+    if record.domain_options is not None and domain_recheck is not None:
+        return record.replacement in domain_recheck(
+            view, view_intervals, start, end
+        )
+    return True
 
 
 def validate_composed(
@@ -255,6 +285,10 @@ def validate_composed(
     *,
     post_llm_verification: bool = True,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+    domain_recheck: Callable[
+        [str, Sequence[Interval], int, int], tuple[str, ...]
+    ]
+    | None = None,
 ) -> frozenset[int]:
     """Return the indices of the records that survive composed-result
     validation (order 027-a, requirements 3-5).
@@ -318,6 +352,7 @@ def validate_composed(
                     intervals,
                     post_llm_verification=post_llm_verification,
                     protection=protection,
+                    domain_recheck=domain_recheck,
                 ):
                     intact = False
                     break

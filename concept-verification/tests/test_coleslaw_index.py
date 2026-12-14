@@ -10,7 +10,11 @@ versioned write - and the runtime contract end to end on synthetic
 aggregate data (constructor schema validation, ``word`` hapax/typo policy
 with the >=2-docs attestation rule and the lowercase-only input rule,
 ``phrase`` supported-CNG-set abstain/offer policy, determinism,
-thread-safety).  No pyarrow import, no network, no real corpus in this
+thread-safety) and the schema-v2 extension (order 051-a, R1):
+``lemma_forms``/``pattern_stats`` aggregation, retention, the v2
+reader lookups (``analyses``, ``inflections``, ``pattern_count``,
+``form_stats``, ``schema_version``) and the v1/v2 validation split.
+No pyarrow import, no network, no real corpus in this
 file (the real ``--sample 100`` build is the qualification evidence).
 """
 
@@ -22,6 +26,7 @@ import sqlite3
 import sys
 import threading
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 from build_coleslaw import (  # noqa: E402
     BuildError,
     _dominant,
+    _feature_row,
     _material_groups,
     aggregate_sentences,
     build,
@@ -43,10 +49,13 @@ from build_coleslaw import (  # noqa: E402
     write_index,
 )
 from coleslaw_index import (  # noqa: E402
+    ANALYSES_MAX_ROWS,
     COLESLAW_INDEX_FORMAT,
     COLESLAW_SCHEMA_VERSION,
     ColeslawIndex,
     ColeslawIndexError,
+    LemmaForm,
+    PatternTag,
     _single_edit_variants,
     cng_of,
     parse_cng_set,
@@ -72,6 +81,9 @@ _SCOPE: dict[str, Any] = {
     "sentences_used": 1,
     "forms_total": 1,
     "pairs_retained": 0,
+    "schema": COLESLAW_SCHEMA_VERSION,
+    "lemma_form_rows": 0,
+    "pattern_rows": 0,
     "pyarrow": None,
 }
 
@@ -100,13 +112,19 @@ def _pair_row(
 
 
 def _make_index(
-    tmp: Path, word_rows: list[tuple[Any, ...]], pair_rows: list[tuple[Any, ...]]
+    tmp: Path,
+    word_rows: list[tuple[Any, ...]],
+    pair_rows: list[tuple[Any, ...]],
+    lemma_form_rows: Sequence[tuple[Any, ...]] = (),
+    pattern_rows: Sequence[tuple[Any, ...]] = (),
 ) -> Path:
     out = tmp / "idx.sqlite"
     scope = dict(_SCOPE)
     scope["forms_total"] = len(word_rows)
     scope["pairs_retained"] = len(pair_rows)
-    write_index(word_rows, pair_rows, scope, out)
+    scope["lemma_form_rows"] = len(lemma_form_rows)
+    scope["pattern_rows"] = len(pattern_rows)
+    write_index(word_rows, pair_rows, lemma_form_rows, pattern_rows, scope, out)
     return out
 
 
@@ -151,6 +169,91 @@ _PHRASE_PAIRS: list[tuple[Any, ...]] = [
     _pair_row("sporen", "odločbe", 5, 2, None, cng=GEN_FEM),
     _pair_row("spornega", "odločbe", 6, 3, "sporen", cng=GEN_FEM),
 ]
+
+
+def _lemma_form_row(
+    form: str,
+    lemma: str,
+    upos: str,
+    case: str | None,
+    gender: str | None,
+    number: str | None,
+    verbform: str | None,
+    degree: str | None,
+    occ: int,
+    docs: int,
+) -> tuple[Any, ...]:
+    return (form, lemma, upos, case, gender, number, verbform, degree, occ, docs)
+
+
+def _pattern_row(
+    left: tuple[Any, ...], right: tuple[Any, ...], occ: int,
+) -> tuple[Any, ...]:
+    return (*left, *right, occ)
+
+
+# Schema-v2 fixture: one (lemma, upos) group with distinct feature
+# combinations, a hapax row (excluded at the default min_occurrences)
+# and NULL-feature rows (wildcard/NULL-match evidence).
+_V2_LEMMA_FORMS: list[tuple[Any, ...]] = [
+    _lemma_form_row("sporne", "sporen", "ADJ", "Nom", "Fem", "Sing", None, None, 30, 9),
+    _lemma_form_row("sporna", "sporen", "ADJ", "Nom", "Fem", "Sing", None, None, 25, 7),
+    _lemma_form_row("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing", None, None, 12, 5),
+    _lemma_form_row("spornega", "sporen", "ADJ", "Gen", "Neut", "Sing", None, None, 7, 3),
+    _lemma_form_row("spornih", "sporen", "ADJ", "Gen", "Fem", "Plur", None, None, 8, 4),
+    _lemma_form_row("sporel", "sporen", "ADJ", None, None, None, "Part", None, 5, 2),
+    _lemma_form_row("sporel", "sporen", "ADJ", "Nom", None, None, None, None, 4, 2),
+    _lemma_form_row("sporednejša", "sporen", "ADJ", None, "Fem", "Sing", None, "Cmp", 4, 2),
+    _lemma_form_row("sporen", "sporen", "ADJ", "Nom", "Masc", "Sing", None, None, 1, 1),
+]
+_V2_PATTERNS: list[tuple[Any, ...]] = [
+    _pattern_row(("ADJ", "Gen", "Fem", "Sing", None), ("NOUN", "Gen", "Fem", "Sing", None), 42),
+    _pattern_row(("ADJ", "Gen", "Masc", "Sing", None), ("NOUN", "Gen", "Masc", "Sing", None), 9),
+    _pattern_row(("VERB", None, None, "Sing", "Part"), ("NOUN", "Acc", "Fem", "Sing", None), 7),
+    _pattern_row(("ADP", "Loc", None, None, None), ("NOUN", "Loc", "Fem", "Sing", None), 3),
+]
+
+
+def _make_v1_index(tmp: Path) -> Path:
+    """A genuine v1-layout file (no v2 tables, schema_version "1")."""
+    out = tmp / "v1.sqlite"
+    connection = sqlite3.connect(out)
+    connection.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE word_stats (
+            form TEXT PRIMARY KEY,
+            occurrences INTEGER NOT NULL,
+            documents INTEGER NOT NULL,
+            groups INTEGER NOT NULL,
+            upos TEXT NOT NULL,
+            lemma TEXT NOT NULL,
+            cng TEXT
+        );
+        CREATE TABLE pair_stats (
+            left_form TEXT NOT NULL,
+            right_form TEXT NOT NULL,
+            occurrences INTEGER NOT NULL,
+            documents INTEGER NOT NULL,
+            left_lemma TEXT,
+            right_lemma TEXT NOT NULL,
+            cng TEXT,
+            PRIMARY KEY (left_form, right_form)
+        );
+        CREATE INDEX pair_right_lemma ON pair_stats (right_form, left_lemma);
+        """
+    )
+    connection.execute(
+        "INSERT INTO meta VALUES ('index_format', ?)", (COLESLAW_INDEX_FORMAT,)
+    )
+    connection.execute("INSERT INTO meta VALUES ('schema_version', '1')")
+    connection.execute(
+        "INSERT INTO word_stats VALUES (?,?,?,?,?,?,?)",
+        ("odločbe", 40, 9, 1, "NOUN", "odločba", GEN_FEM),
+    )
+    connection.commit()
+    connection.close()
+    return out
 
 
 class TestCngHelpers(unittest.TestCase):
@@ -236,7 +339,7 @@ class TestIndexValidation(unittest.TestCase):
     def test_wrong_schema_version(self) -> None:
         connection = sqlite3.connect(self.ok)
         connection.execute(
-            "UPDATE meta SET value = '2' WHERE key = 'schema_version'"
+            "UPDATE meta SET value = '3' WHERE key = 'schema_version'"
         )
         connection.commit()
         connection.close()
@@ -632,7 +735,7 @@ class TestEligibility(unittest.TestCase):
 
 class TestAggregateSentences(unittest.TestCase):
     def test_agreeing_pair_counted(self) -> None:
-        words, pairs = aggregate_sentences(
+        words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -656,7 +759,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs[("spornega", "odločbe")]["docs"], {"d1"})
 
     def test_disagreeing_not_counted(self) -> None:
-        _, pairs = aggregate_sentences(
+        _words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -676,7 +779,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_incomplete_morphology_not_counted(self) -> None:
-        _, pairs = aggregate_sentences(
+        _words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -696,7 +799,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_adjacency_broken_by_punctuation(self) -> None:
-        _, pairs = aggregate_sentences(
+        _words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -717,7 +820,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_adjacency_broken_by_markup(self) -> None:
-        _, pairs = aggregate_sentences(
+        _words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -738,7 +841,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_multiword_token_skipped_and_breaks_pair(self) -> None:
-        words, pairs = aggregate_sentences(
+        words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -768,7 +871,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_cross_sentence_rows_never_pair(self) -> None:
-        words, pairs = aggregate_sentences(
+        words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -795,7 +898,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertIn("dom", words)
 
     def test_noun_before_adjective_not_a_pair(self) -> None:
-        _, pairs = aggregate_sentences(
+        _words, pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -814,7 +917,7 @@ class TestAggregateSentences(unittest.TestCase):
         self.assertEqual(pairs, {})
 
     def test_casefold_and_document_support(self) -> None:
-        words, _ = aggregate_sentences(
+        words, _pairs, _lemma_forms, _patterns = aggregate_sentences(
             [
                 (
                     "d1",
@@ -911,7 +1014,10 @@ class TestSupportedCngSet(unittest.TestCase):
 
 class TestFinalizeStats(unittest.TestCase):
     def _aggregates(self) -> tuple[
-        dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]
+        dict[str, dict[str, Any]],
+        dict[tuple[str, str], dict[str, Any]],
+        dict[tuple[Any, ...], dict[str, Any]],
+        dict[tuple[Any, ...], int],
     ]:
         words: dict[str, dict[str, Any]] = {
             "odločbe": {
@@ -949,10 +1055,40 @@ class TestFinalizeStats(unittest.TestCase):
                 "docs": {"d4"}, "occ": 1, "cngs": {GEN_MASC: 1},
             },
         }
-        return words, pairs
+        lemma_forms: dict[tuple[Any, ...], dict[str, Any]] = {
+            (
+                "odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing", None, None,
+            ): {"docs": {"d1", "d2"}, "occ": 198},
+            (
+                "odločbe", "odločba", "NOUN", "Loc", "Fem", "Sing", None, None,
+            ): {"docs": {"d1"}, "occ": 1},
+            (
+                "odločbe", "odločbe", "NOUN", "Gen", "Fem", "Sing", None, None,
+            ): {"docs": {"d2"}, "occ": 1},
+            (
+                "sporne", "sporen", "ADJ", "Nom", "Fem", "Sing", None, None,
+            ): {"docs": {"d1", "d2"}, "occ": 2},
+        }
+        patterns: dict[tuple[Any, ...], int] = {
+            (
+                "ADJ", "Nom", "Fem", "Sing", None,
+                "NOUN", "Gen", "Fem", "Sing", None,
+            ): 2,
+            (
+                "ADJ", "Gen", "Masc", "Sing", None,
+                "NOUN", "Gen", "Masc", "Sing", None,
+            ): 2,
+            (
+                "ADJ", "Gen", "Masc", "Sing", None,
+                "NOUN", "Gen", "Fem", "Sing", None,
+            ): 1,
+        }
+        return words, pairs, lemma_forms, patterns
 
     def test_word_rows(self) -> None:
-        word_rows, _ = finalize_stats(*self._aggregates())
+        word_rows, _pair_rows, _lf_rows, _pt_rows = finalize_stats(
+            *self._aggregates()
+        )
         by_form = {row[0]: row for row in word_rows}
         # The 1/200 noise lemma never makes the form ambiguous.
         self.assertEqual(
@@ -968,7 +1104,9 @@ class TestFinalizeStats(unittest.TestCase):
         )
 
     def test_pair_rows(self) -> None:
-        _, pair_rows = finalize_stats(*self._aggregates())
+        _word_rows, pair_rows, _lf_rows, _pt_rows = finalize_stats(
+            *self._aggregates()
+        )
         self.assertEqual(
             pair_rows,
             [
@@ -979,13 +1117,15 @@ class TestFinalizeStats(unittest.TestCase):
 
     def test_single_document_pair_pruned(self) -> None:
         # Covered by ("bled", "stena") in the fixture: dropped entirely.
-        _, pair_rows = finalize_stats(*self._aggregates())
+        _word_rows, pair_rows, _lf_rows, _pt_rows = finalize_stats(
+            *self._aggregates()
+        )
         self.assertNotIn(
             ("bled", "stena", 1, 1, "bled", "stena", GEN_MASC), pair_rows
         )
 
     def test_multi_group_left_lemma_null(self) -> None:
-        words, pairs = self._aggregates()
+        words, pairs, _lemma_forms, _patterns = self._aggregates()
         words["bled"] = {
             "docs": {"d4", "d5"},
             "occ": 20,
@@ -994,7 +1134,9 @@ class TestFinalizeStats(unittest.TestCase):
                 ("bled2", "NOUN"): {NOM_MASC: 10},
             },
         }
-        word_rows, pair_rows = finalize_stats(words, pairs)
+        word_rows, pair_rows, _lf_rows, _pt_rows = finalize_stats(
+            words, pairs, _lemma_forms, _patterns
+        )
         by_form = {row[0]: row for row in word_rows}
         self.assertEqual(by_form["bled"][3], 2)
         self.assertIsNone(pair_rows[0][4])
@@ -1032,27 +1174,27 @@ class TestWriteIndex(unittest.TestCase):
         link = self.tmp / "link.sqlite"
         os.symlink(target, link)
         with self.assertRaises(BuildError):
-            write_index([], [], dict(_SCOPE), link)
+            write_index([], [], [], [], dict(_SCOPE), link)
         self.assertEqual(target.read_bytes(), b"precious")
 
     def test_out_directory_rejected(self) -> None:
         with self.assertRaises(BuildError):
-            write_index([], [], dict(_SCOPE), self.tmp)
+            write_index([], [], [], [], dict(_SCOPE), self.tmp)
 
     def test_tmp_occupied(self) -> None:
         out = self.tmp / "idx.sqlite"
         out.with_name(out.name + ".tmp").write_bytes(b"occupied")
         with self.assertRaises(BuildError):
-            write_index([], [], dict(_SCOPE), out)
+            write_index([], [], [], [], dict(_SCOPE), out)
 
     def test_missing_parent(self) -> None:
         with self.assertRaises(BuildError):
-            write_index([], [], dict(_SCOPE), self.tmp / "no" / "idx.sqlite")
+            write_index([], [], [], [], dict(_SCOPE), self.tmp / "no" / "idx.sqlite")
 
     def test_failed_write_cleans_tmp(self) -> None:
         out = self.tmp / "idx.sqlite"
         with self.assertRaises(sqlite3.Error):
-            write_index([("only-one-column",)], [], dict(_SCOPE), out)
+            write_index([("only-one-column",)], [], [], [], dict(_SCOPE), out)
         self.assertFalse(out.with_name(out.name + ".tmp").exists())
 
 
@@ -1180,10 +1322,15 @@ class TestEndToEndSynthetic(unittest.TestCase):
                 ],
             ),
         ]
-        words, pairs = aggregate_sentences(rows)
-        word_rows, pair_rows = finalize_stats(words, pairs)
+        words, pairs, lemma_forms, patterns = aggregate_sentences(rows)
+        word_rows, pair_rows, lf_rows, pt_rows = finalize_stats(
+            words, pairs, lemma_forms, patterns
+        )
+        scope = dict(_SCOPE)
+        scope["lemma_form_rows"] = len(lf_rows)
+        scope["pattern_rows"] = len(pt_rows)
         out = self.tmp / "e2e.sqlite"
-        write_index(word_rows, pair_rows, dict(_SCOPE), out)
+        write_index(word_rows, pair_rows, lf_rows, pt_rows, scope, out)
         self.index = ColeslawIndex(out)
 
     def tearDown(self) -> None:
@@ -1265,6 +1412,591 @@ class TestConcurrency(unittest.TestCase):
             for thread in threads:
                 thread.join()
             self.assertEqual(errors, [])
+
+
+class TestFeatureRow(unittest.TestCase):
+    def test_full(self) -> None:
+        self.assertEqual(
+            _feature_row("Case=Gen|Gender=Fem|Number=Sing|VerbForm=Part|Degree=Cmp"),
+            ("Gen", "Fem", "Sing", "Part", "Cmp"),
+        )
+
+    def test_partial_and_order_independent(self) -> None:
+        self.assertEqual(
+            _feature_row("Number=Plur|Case=Nom"), ("Nom", None, "Plur", None, None)
+        )
+
+    def test_unknown_keys_and_malformed_ignored(self) -> None:
+        self.assertEqual(
+            _feature_row("Aspect=Imp|junk||=|Gender=|Case=Gen"),
+            ("Gen", None, None, None, None),
+        )
+
+    def test_duplicated_key_first_wins(self) -> None:
+        self.assertEqual(
+            _feature_row("Case=Gen|Case=Loc"), ("Gen", None, None, None, None)
+        )
+
+    def test_missing_input(self) -> None:
+        self.assertEqual(_feature_row(None), (None, None, None, None, None))
+        self.assertEqual(_feature_row(""), (None, None, None, None, None))
+
+
+class TestLemmaFormAggregation(unittest.TestCase):
+    def test_rows_and_pattern_accumulation(self) -> None:
+        rows = [
+            (
+                "d1",
+                [
+                    _token(
+                        "SPORNE", 0, 6,
+                        [_word("SPORNE", "sporen", "ADJ", GEN_FEM)],
+                    ),
+                    _token(
+                        "odločbe", 6, 13,
+                        [_word("odločbe", "odločba", "NOUN", GEN_FEM)],
+                    ),
+                    _token(
+                        "doma", 13, 17,
+                        [_word("doma", "dom", "NOUN", "Case=Loc|Gender=Masc|Number=Sing")],
+                    ),
+                ],
+            ),
+            (
+                "d2",
+                [
+                    _token(
+                        "sporne", 0, 6,
+                        [_word("sporne", "sporen", "ADJ", GEN_FEM)],
+                    ),
+                    _token(
+                        "odločbe", 6, 13,
+                        [_word("odločbe", "odločba", "NOUN", GEN_FEM)],
+                    ),
+                ],
+            ),
+        ]
+        words, pairs, lemma_forms, patterns = aggregate_sentences(rows)
+        # The form key is casefolded; docs/occ accumulate per exact row.
+        self.assertEqual(
+            lemma_forms[
+                ("sporne", "sporen", "ADJ", "Gen", "Fem", "Sing", None, None)
+            ],
+            {"docs": {"d1", "d2"}, "occ": 2},
+        )
+        self.assertEqual(
+            words["sporne"],
+            {
+                "docs": {"d1", "d2"},
+                "occ": 2,
+                "groups": {("sporen", "ADJ"): {GEN_FEM: 2}},
+            },
+        )
+        # EVERY adjacent eligible pair is a pattern, any UPOS pair; the
+        # v1 pair keeps its ADJ-NOUN agreement filter.
+        self.assertEqual(
+            patterns[
+                (
+                    "ADJ", "Gen", "Fem", "Sing", None,
+                    "NOUN", "Gen", "Fem", "Sing", None,
+                )
+            ],
+            2,
+        )
+        self.assertEqual(
+            patterns[
+                (
+                    "NOUN", "Gen", "Fem", "Sing", None,
+                    "NOUN", "Loc", "Masc", "Sing", None,
+                )
+            ],
+            1,
+        )
+        self.assertEqual(
+            pairs,
+            {
+                ("sporne", "odločbe"): {
+                    "docs": {"d1", "d2"}, "occ": 2, "cngs": {GEN_FEM: 2},
+                }
+            },
+        )
+
+    def test_pattern_tag_drops_degree(self) -> None:
+        rows = [
+            (
+                "d1",
+                [
+                    _token(
+                        "sporednejša", 0, 11,
+                        [_word("sporednejša", "sporen", "ADJ", f"{NOM_FEM}|Degree=Cmp")],
+                    ),
+                    _token(
+                        "odločbe", 11, 18,
+                        [_word("odločbe", "odločba", "NOUN", GEN_FEM)],
+                    ),
+                ],
+            ),
+        ]
+        _words, _pairs, lemma_forms, patterns = aggregate_sentences(rows)
+        self.assertIn(
+            ("sporednejša", "sporen", "ADJ", "Nom", "Fem", "Sing", None, "Cmp"),
+            lemma_forms,
+        )
+        self.assertIn(
+            (
+                "ADJ", "Nom", "Fem", "Sing", None,
+                "NOUN", "Gen", "Fem", "Sing", None,
+            ),
+            patterns,
+        )
+
+    def test_adjacency_rules_match_pairs(self) -> None:
+        # Punctuation, markup and multiword tokens break pattern
+        # adjacency exactly as they break v1 pairs; separate sentence
+        # rows never pair.
+        def one(
+            left: dict[str, Any], right: dict[str, Any]
+        ) -> tuple[str, list[dict[str, Any]]]:
+            return (
+                "d1",
+                [
+                    _token("a", 0, 1, [left]),
+                    _token("b", 1, 2, [right]),
+                ],
+            )
+
+        adj_noun = _word("odločbe", "odločba", "NOUN", GEN_FEM)
+        _words, _pairs, _lf, patterns = aggregate_sentences(
+            [one(_word("sporne", "sporen", "ADJ", NOM_FEM), adj_noun)]
+        )
+        base = (
+            "ADJ", "Nom", "Fem", "Sing", None,
+            "NOUN", "Gen", "Fem", "Sing", None,
+        )
+        self.assertEqual(patterns.get(base), 1)
+
+        punct = _token(",", 6, 7, [])
+        _words, _pairs, _lf, patterns = aggregate_sentences(
+            [
+                (
+                    "d1",
+                    [
+                        _token("sporne", 0, 6, [_word("sporne", "sporen", "ADJ", NOM_FEM)]),
+                        punct,
+                        _token("odločbe", 7, 14, [adj_noun]),
+                    ],
+                )
+            ]
+        )
+        self.assertIsNone(patterns.get(base))
+
+        markup = _token("b", 1, 2, [adj_noun], markup=True)
+        _words, _pairs, _lf, patterns = aggregate_sentences(
+            [
+                (
+                    "d1",
+                    [
+                        _token("sporne", 0, 1, [_word("sporne", "sporen", "ADJ", NOM_FEM)]),
+                        markup,
+                    ],
+                )
+            ]
+        )
+        self.assertIsNone(patterns.get(base))
+
+        multi = _token(
+            "c", 1, 2,
+            [_word("c", "c1", "ADP"), _word("c", "c2", "ADJ")],
+        )
+        _words, _pairs, _lf, patterns = aggregate_sentences(
+            [
+                (
+                    "d1",
+                    [
+                        _token("sporne", 0, 1, [_word("sporne", "sporen", "ADJ", NOM_FEM)]),
+                        multi,
+                        _token("odločbe", 2, 9, [adj_noun]),
+                    ],
+                )
+            ]
+        )
+        self.assertIsNone(patterns.get(base))
+
+        _words, _pairs, _lf, patterns = aggregate_sentences(
+            [
+                (
+                    "d1",
+                    [
+                        _token("sporne", 0, 6, [_word("sporne", "sporen", "ADJ", NOM_FEM)]),
+                    ],
+                ),
+                (
+                    "d1",
+                    [
+                        _token("odločbe", 0, 7, [adj_noun]),
+                    ],
+                ),
+            ]
+        )
+        self.assertIsNone(patterns.get(base))
+
+
+class TestV2Validation(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.v2 = _make_index(
+            self.tmp, list(_WORD_ROWS_A), [], _V2_LEMMA_FORMS, _V2_PATTERNS
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _mutate(self, statement: str, params: tuple[Any, ...] = ()) -> None:
+        connection = sqlite3.connect(self.v2)
+        connection.execute(statement, params)
+        connection.commit()
+        connection.close()
+
+    def test_valid_v2_opens(self) -> None:
+        index = ColeslawIndex(self.v2)
+        self.assertEqual(index.schema_version, 2)
+
+    def test_missing_lemma_forms(self) -> None:
+        self._mutate("DROP TABLE lemma_forms")
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(self.v2)
+
+    def test_missing_pattern_stats(self) -> None:
+        self._mutate("DROP TABLE pattern_stats")
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(self.v2)
+
+    def test_v2_wrong_columns(self) -> None:
+        self._mutate("DROP TABLE pattern_stats")
+        self._mutate("CREATE TABLE pattern_stats (bogus TEXT)")
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(self.v2)
+
+    def test_version_three_rejected(self) -> None:
+        self._mutate(
+            "UPDATE meta SET value = ? WHERE key = 'schema_version'", ("3",)
+        )
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(self.v2)
+
+    def test_v1_extension_methods_refused(self) -> None:
+        v1 = _make_v1_index(self.tmp)
+        index = ColeslawIndex(v1)
+        self.assertEqual(index.schema_version, 1)
+        for call in (
+            lambda: index.analyses("odločbe"),
+            lambda: index.inflections("odločba", "NOUN"),
+            lambda: index.pattern_count(
+                PatternTag("ADJ"), PatternTag("NOUN")
+            ),
+        ):
+            with self.assertRaises(ColeslawIndexError) as cm:
+                call()
+            self.assertEqual(str(cm.exception), "index extension is unavailable")
+
+    def test_v1_form_stats_available(self) -> None:
+        index = ColeslawIndex(_make_v1_index(self.tmp))
+        self.assertEqual(index.form_stats("odločbe"), (40, 9))
+
+
+class TestFormStats(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.index = ColeslawIndex(
+            _make_index(
+                self.tmp,
+                list(_WORD_ROWS_A) + list(_PHRASE_WORDS),
+                list(_PHRASE_PAIRS),
+                _V2_LEMMA_FORMS,
+                _V2_PATTERNS,
+            )
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_known(self) -> None:
+        self.assertEqual(self.index.form_stats("spornega"), (30, 5))
+
+    def test_casefold(self) -> None:
+        self.assertEqual(self.index.form_stats("Spornega"), (30, 5))
+
+    def test_unknown(self) -> None:
+        self.assertIsNone(self.index.form_stats("neznana"))
+
+    def test_non_lexical(self) -> None:
+        for form in ("", "a b", "a1", "-", "a" * 33):
+            self.assertIsNone(self.index.form_stats(form))
+
+    def test_non_string(self) -> None:
+        with self.assertRaises(TypeError):
+            self.index.form_stats(123)  # type: ignore[arg-type]
+
+
+class TestAnalyses(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.index = ColeslawIndex(
+            _make_index(
+                self.tmp,
+                list(_WORD_ROWS_A),
+                [],
+                _V2_LEMMA_FORMS,
+                _V2_PATTERNS,
+            )
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_rows_and_order(self) -> None:
+        self.assertEqual(
+            self.index.analyses("spornega"),
+            (
+                LemmaForm("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing", None, None, 12, 5),
+                LemmaForm("spornega", "sporen", "ADJ", "Gen", "Neut", "Sing", None, None, 7, 3),
+            ),
+        )
+
+    def test_nulls_first_within_columns(self) -> None:
+        self.assertEqual(
+            self.index.analyses("sporel"),
+            (
+                LemmaForm("sporel", "sporen", "ADJ", None, None, None, "Part", None, 5, 2),
+                LemmaForm("sporel", "sporen", "ADJ", "Nom", None, None, None, None, 4, 2),
+            ),
+        )
+
+    def test_hard_cap(self) -> None:
+        rows = [
+            _lemma_form_row(
+                "zakonski", "zakon", "ADJ", "Nom", "Masc", f"n{i:02d}", None, None, i, 1
+            )
+            for i in range(1, 71)
+        ]
+        out = _make_index(self.tmp, [_word_row("zakonski", 1, 1)], [], rows, [])
+        self.assertEqual(len(ColeslawIndex(out).analyses("zakonski")), ANALYSES_MAX_ROWS)
+
+    def test_lowercase_only(self) -> None:
+        self.assertEqual(self.index.analyses("Spornega"), ())
+        self.assertEqual(self.index.analyses("sporne!"), ())
+        self.assertEqual(self.index.analyses("a" * 33), ())
+
+    def test_v1_refused(self) -> None:
+        v1 = _make_v1_index(self.tmp)
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(v1).analyses("odločbe")
+
+
+class TestInflections(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.index = ColeslawIndex(
+            _make_index(
+                self.tmp, list(_WORD_ROWS_A), [], _V2_LEMMA_FORMS, _V2_PATTERNS
+            )
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_default_min_occ_and_order(self) -> None:
+        # The hapax "sporen" (occ 1) is excluded at the default
+        # min_occurrences=2; order is (-occurrences, form, feats).
+        self.assertEqual(
+            self.index.inflections("sporen", "ADJ"),
+            (
+                ("sporne", ("Nom", "Fem", "Sing", None, None), 30),
+                ("sporna", ("Nom", "Fem", "Sing", None, None), 25),
+                ("spornega", ("Gen", "Masc", "Sing", None, None), 12),
+                ("spornih", ("Gen", "Fem", "Plur", None, None), 8),
+                ("spornega", ("Gen", "Neut", "Sing", None, None), 7),
+                ("sporel", (None, None, None, "Part", None), 5),
+                ("sporednejša", (None, "Fem", "Sing", None, "Cmp"), 4),
+                ("sporel", ("Nom", None, None, None, None), 4),
+            ),
+        )
+
+    def test_exact_filters(self) -> None:
+        self.assertEqual(
+            self.index.inflections("sporen", "ADJ", case="Gen", gender="Neut"),
+            (("spornega", ("Gen", "Neut", "Sing", None, None), 7),),
+        )
+
+    def test_value_filter_never_matches_null(self) -> None:
+        self.assertEqual(
+            self.index.inflections("sporen", "ADJ", verbform="Part"),
+            (("sporel", (None, None, None, "Part", None), 5),),
+        )
+
+    def test_wildcard_matches_null_and_values(self) -> None:
+        self.assertEqual(
+            self.index.inflections("sporen", "ADJ", case="Nom"),
+            (
+                ("sporne", ("Nom", "Fem", "Sing", None, None), 30),
+                ("sporna", ("Nom", "Fem", "Sing", None, None), 25),
+                ("sporel", ("Nom", None, None, None, None), 4),
+            ),
+        )
+
+    def test_min_occurrences_one_includes_hapax(self) -> None:
+        got = self.index.inflections("sporen", "ADJ", min_occurrences=1, limit=32)
+        self.assertIn(("sporen", ("Nom", "Masc", "Sing", None, None), 1), got)
+        self.assertEqual(len(got), 9)
+
+    def test_limit_default_and_cap(self) -> None:
+        self.assertEqual(len(self.index.inflections("sporen", "ADJ", limit=3)), 3)
+        rows = [
+            _lemma_form_row(
+                f"oblika{i:02d}", "oblika", "NOUN", "Nom", "Fem", "Sing", None, None,
+                100 - i, 1,
+            )
+            for i in range(40)
+        ]
+        out = _make_index(self.tmp, [_word_row("oblika00", 1, 1)], [], rows, [])
+        index = ColeslawIndex(out)
+        self.assertEqual(len(index.inflections("oblika", "NOUN")), 16)
+        self.assertEqual(len(index.inflections("oblika", "NOUN", limit=100)), 32)
+
+    def test_empty_group(self) -> None:
+        self.assertEqual(self.index.inflections("neznana", "NOUN"), ())
+        self.assertEqual(self.index.inflections("", "NOUN"), ())
+
+    def test_argument_refusals(self) -> None:
+        with self.assertRaises(TypeError):
+            self.index.inflections("sporen", 1)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            self.index.inflections("sporen", "ADJ", case=1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            self.index.inflections("sporen", "ADJ", min_occurrences=0)
+        with self.assertRaises(ValueError):
+            self.index.inflections("sporen", "ADJ", limit=0)
+
+    def test_v1_refused(self) -> None:
+        v1 = _make_v1_index(self.tmp)
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(v1).inflections("odločba", "NOUN")
+
+
+class TestPatternCount(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.index = ColeslawIndex(
+            _make_index(
+                self.tmp, list(_WORD_ROWS_A), [], _V2_LEMMA_FORMS, _V2_PATTERNS
+            )
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_hit(self) -> None:
+        self.assertEqual(
+            self.index.pattern_count(
+                PatternTag("ADJ", case="Gen", gender="Fem", number="Sing"),
+                PatternTag("NOUN", case="Gen", gender="Fem", number="Sing"),
+            ),
+            42,
+        )
+
+    def test_null_features_match_nulls(self) -> None:
+        self.assertEqual(
+            self.index.pattern_count(
+                PatternTag("VERB", number="Sing", verbform="Part"),
+                PatternTag("NOUN", case="Acc", gender="Fem", number="Sing"),
+            ),
+            7,
+        )
+
+    def test_missing_is_zero(self) -> None:
+        self.assertEqual(
+            self.index.pattern_count(
+                PatternTag("NOUN", case="Gen", gender="Fem", number="Sing"),
+                PatternTag("ADJ", case="Gen", gender="Fem", number="Sing"),
+            ),
+            0,
+        )
+        self.assertEqual(
+            self.index.pattern_count(PatternTag("X"), PatternTag("Y")), 0
+        )
+
+    def test_argument_refusals(self) -> None:
+        with self.assertRaises(TypeError):
+            self.index.pattern_count("ADJ", PatternTag("NOUN"))  # type: ignore[arg-type]
+
+    def test_v1_refused(self) -> None:
+        v1 = _make_v1_index(self.tmp)
+        with self.assertRaises(ColeslawIndexError):
+            ColeslawIndex(v1).pattern_count(PatternTag("ADJ"), PatternTag("NOUN"))
+
+
+class TestV2EndToEnd(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="coleslaw-test-")
+        self.tmp = Path(self._tmp.name)
+        self.out = _make_index(
+            self.tmp,
+            list(_WORD_ROWS_A) + list(_PHRASE_WORDS),
+            list(_PHRASE_PAIRS),
+            _V2_LEMMA_FORMS,
+            _V2_PATTERNS,
+        )
+        self.index = ColeslawIndex(self.out)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_meta_scope(self) -> None:
+        connection = sqlite3.connect(f"{self.out.as_uri()}?mode=ro", uri=True)
+        meta = dict(connection.execute("SELECT key, value FROM meta"))
+        connection.close()
+        self.assertEqual(meta["schema_version"], "2")
+        self.assertEqual(meta["schema"], "2")
+        self.assertEqual(int(meta["lemma_form_rows"]), len(_V2_LEMMA_FORMS))
+        self.assertEqual(int(meta["pattern_rows"]), len(_V2_PATTERNS))
+
+    def test_v1_api_unchanged_on_v2(self) -> None:
+        self.assertEqual(self.index.word("aple")[:1], ("apple",))
+        self.assertEqual(
+            self.index.phrase("spornega", "odločbe"),
+            ("sporni odločbe", "sporne odločbe"),
+        )
+
+    def test_lookups_agree_with_word_stats(self) -> None:
+        self.assertEqual(self.index.form_stats("odločbe"), (40, 9))
+        self.assertIn(
+            ("spornega", ("Gen", "Masc", "Sing", None, None), 12),
+            self.index.inflections("sporen", "ADJ"),
+        )
+        self.assertEqual(
+            self.index.pattern_count(
+                PatternTag("ADJ", case="Gen", gender="Masc", number="Sing"),
+                PatternTag("NOUN", case="Gen", gender="Masc", number="Sing"),
+            ),
+            9,
+        )
 
 
 if __name__ == "__main__":
