@@ -686,10 +686,10 @@ force.
 | --- | --- | --- |
 | `enabled` | exact boolean, default `false` | Selects the foreign route for the opt-in GaMS flow. |
 | `hunspell_path` | string, default empty | When enabled: existing regular file — the `hunspell` binary. |
-| `hr_aff_path` | string, default empty | When enabled: existing regular file — the Croatian `.aff` dictionary. |
-| `hr_dic_path` | string, default empty | When enabled: existing regular file — the Croatian `.dic` dictionary. |
-| `sl_aff_path` | string, default empty | When enabled: existing regular file — the Slovenian `.aff` dictionary. |
-| `sl_dic_path` | string, default empty | When enabled: existing regular file — the Slovenian `.dic` dictionary. |
+| `hr_aff_path` | string, default empty | When enabled: existing regular file — the Croatian `.aff` file (colocated common-stem pair, below). |
+| `hr_dic_path` | string, default empty | When enabled: existing regular file — the Croatian `.dic` file (paired with `hr_aff_path`). |
+| `sl_aff_path` | string, default empty | When enabled: existing regular file — the Slovenian `.aff` file (colocated common-stem pair, below). |
+| `sl_dic_path` | string, default empty | When enabled: existing regular file — the Slovenian `.dic` file (paired with `sl_aff_path`). |
 | `apertium_bin_dir` | string, default empty | When enabled: existing directory containing the Apertium tools. |
 | `apertium_data_dir` | string, default empty | When enabled: existing directory with the `hbs-slv` Apertium data. |
 
@@ -701,6 +701,14 @@ EVERY path above to name an existing resource (regular files for the
 five file keys, existing directories for the two `*_dir` keys) — a
 missing resource fails startup clearly (no fallback, search or empty
 route).
+
+Each language pair must be COLOCATED under ONE common stem:
+`<stem>.aff` next to `<stem>.dic` in the same directory (for example
+`sl_SI.aff` / `sl_SI.dic`).  This is a hard startup requirement —
+the real Hunspell dictionary selector is exactly that bare stem, and
+Hunspell 1.7.x rejects a selector carrying the `.dic` extension.
+An incompatible pair (different stem, different directory or a
+missing extension) fails startup clearly, like a missing resource.
 
 ```toml
 [foreign]

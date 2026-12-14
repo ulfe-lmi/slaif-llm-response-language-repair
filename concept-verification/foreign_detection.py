@@ -25,6 +25,13 @@ runtime, no raw corpus text, no experimental log; an operational tool
 failure raises :class:`ForeignToolError` and the engine preserves the
 completed original with zero edits (the same fail-closed boundary as
 the COLESLAW lookup).
+
+Order 051-b, R1: the Hunspell selector is the COLOCATED COMMON STEM
+of the validated operator pair (an extension-carrying selector is
+rejected at startup and by the tool itself), and the single-input
+analyze verdict is parsed strictly - the ``*`` acceptance marker,
+the ``& ``/``# `` negative verdicts - with every malformed result
+failing closed.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ import os
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from coleslaw_index import ColeslawIndex
 from detector import Candidate, Token, _between_is_open
@@ -96,6 +104,57 @@ def _child_timeout(deadline: float | None) -> float:
     return min(FOREIGN_TOOL_TIMEOUT_SECONDS, remaining)
 
 
+# Structural prefixes of the single-input analyze-mode version
+# banner (Hunspell 1.7.x prints at most one such line before the
+# verdict, e.g. the "@(#)" ispell-compatibility line).
+_BANNER_PREFIXES = ("@(#)", "Hunspell")
+
+
+def _hunspell_selector(aff_path: str, dic_path: str) -> str:
+    """The real Hunspell dictionary selector for ONE validated
+    operator pair (order 051-b, R1): the colocated COMMON STEM of the
+    ``.aff``/``.dic`` pair - Hunspell 1.7.x rejects a selector that
+    carries the ``.dic`` extension.  A pair whose colocated common
+    stem is unprovable is the auxiliary tool failure (fail-closed),
+    never a guessed path."""
+    aff = Path(aff_path)
+    dic = Path(dic_path)
+    if (
+        aff.suffix != ".aff"
+        or dic.suffix != ".dic"
+        or aff.parent != dic.parent
+        or aff.stem != dic.stem
+    ):
+        raise ForeignToolError(FOREIGN_TOOL_FAILED)
+    return str(aff.with_suffix(""))
+
+
+def _parse_analyze_verdict(out: str, word: str) -> bool:
+    """The strict single-input analyze-mode verdict for ONE isolated
+    word (order 051-b, R1, real Hunspell 1.7.x markers): the
+    acceptance marker is a lone ``*`` line; the negative verdict is a
+    ``& <word> ...`` line (suggestions present) or a ``# <word> 0``
+    line (none); at most one structural version banner line precedes
+    EXACTLY ONE verdict line.  Anything else - empty output, extra
+    lines, a verdict naming another word - is a malformed result: the
+    existing auxiliary tool failure (fail-closed)."""
+    lines = out.splitlines()
+    if lines and lines[0].lstrip().startswith(_BANNER_PREFIXES):
+        lines = lines[1:]
+    while lines and not lines[-1].strip():
+        lines = lines[:-1]
+    if len(lines) != 1:
+        raise ForeignToolError(FOREIGN_TOOL_FAILED)
+    verdict = lines[0].strip()
+    if verdict == "*":
+        return True
+    if verdict.startswith("& ") or verdict.startswith("# "):
+        if not verdict.split(" ", 1)[1].startswith(word + " "):
+            raise ForeignToolError(FOREIGN_TOOL_FAILED)
+        return False
+    raise ForeignToolError(FOREIGN_TOOL_FAILED)
+
+
 def _run_bounded(
     argv: list[str],
     payload: str,
@@ -134,23 +193,20 @@ def _run_bounded(
 
 def _hunspell_known(
     hunspell_path: str,
-    dic_path: str,
+    selector: str,
     word: str,
     deadline: float | None = None,
 ) -> bool:
-    """True iff the isolated word is in the given Hunspell dictionary
-    (analyze mode: a known word prints "<word>/...")."""
-    try:
-        out = _run_bounded(
-            [hunspell_path, "-d", dic_path, "-a"], word, None, deadline
-        )
-    except ForeignToolError:
-        raise
-    for line in out.splitlines():
-        body = line.strip()
-        if body == word + "/" or body.startswith(word + "/"):
-            return True
-    return False
+    """True iff the isolated word is known to the Hunspell dictionary
+    named by the validated colocated stem ``selector`` (order 051-b,
+    R1): one bounded single-input analyze call and the strict real
+    marker parse - the ``*`` acceptance marker, the ``& ``/``# ``
+    negative verdicts; a malformed result or tool failure is
+    fail-closed."""
+    out = _run_bounded(
+        [hunspell_path, "-d", selector, "-a"], word, None, deadline
+    )
+    return _parse_analyze_verdict(out, word)
 
 
 def _apertium_translations(
@@ -256,13 +312,17 @@ def foreign_word_options(
     keeps the per-child limit only.
     """
     p = route.policy
+    # Order 051-b, R1: the real selectors are the validated pairs'
+    # colocated common stems (startup refused any incompatible pair).
+    hr_selector = _hunspell_selector(p.hr_aff_path, p.hr_dic_path)
+    sl_selector = _hunspell_selector(p.sl_aff_path, p.sl_dic_path)
     options: list[str] = []
     try:
-        hr_known = _hunspell_known(p.hunspell_path, p.hr_dic_path, word, deadline)
+        hr_known = _hunspell_known(p.hunspell_path, hr_selector, word, deadline)
     except ForeignToolError:
         raise
     if hr_known:
-        sl_known = _hunspell_known(p.hunspell_path, p.sl_dic_path, word, deadline)
+        sl_known = _hunspell_known(p.hunspell_path, sl_selector, word, deadline)
         if not sl_known:
             translations = _apertium_translations(
                 p.apertium_bin_dir, p.apertium_data_dir, word, deadline

@@ -46,6 +46,12 @@ from review_policy import (  # noqa: E402
     validate_foreign_selection,
 )
 
+# Real Hunspell 1.7.x analyze-mode (-a) stand-in, argv-driven: the
+# -d argument is the bare COLOCATED STEM selector (never an
+# extension-carrying path); the dictionary data is <selector>.dic.
+# Verdict lines (order 051-b, R2): the version banner, then the
+# acceptance marker '*' for a known word or the negative verdict
+# '# <word> 0' for an unknown one; exit 0 either way.
 _HUNSPELL_FAKE = """#!/bin/sh
 dic=""
 prev=""
@@ -54,11 +60,13 @@ for a in "$@"; do
   prev="$a"
 done
 word=$(cat)
-if [ -n "$dic" ] && [ -f "$dic" ] && grep -qxF "$word" "$dic"; then
-  printf '%s/\\n' "$word"
-  exit 0
+printf '@(#) International Ispell Version 3.2.06 (but really Hunspell 1.7.2)\\n'
+if [ -n "$dic" ] && [ -f "$dic.dic" ] && grep -qxF "$word" "$dic.dic"; then
+  printf '*\\n'
+else
+  printf '# %s 0\\n' "$word"
 fi
-exit 1
+exit 0
 """
 
 _STAGE_FAKE = """#!/bin/sh
@@ -183,6 +191,13 @@ class _ForeignHarness:
             _write_exec(self.bin / name, _STAGE_FAKE)
         self.hr_dic = root / "hr.dic"
         self.sl_dic = root / "sl.dic"
+        # Colocated affix files under the SAME stems (order 051-b,
+        # R1): the real Hunspell selector is the bare common stem, so
+        # the fake pair must be hr.aff/hr.dic and sl.aff/sl.dic.
+        self.hr_aff = root / "hr.aff"
+        self.sl_aff = root / "sl.aff"
+        self.hr_aff.write_text("SET UTF-8\n", encoding="utf-8")
+        self.sl_aff.write_text("SET UTF-8\n", encoding="utf-8")
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -195,7 +210,9 @@ class _ForeignHarness:
         return ForeignPolicy(
             enabled=True,
             hunspell_path=str(hunspell),
+            hr_aff_path=str(self.hr_aff),
             hr_dic_path=str(self.hr_dic),
+            sl_aff_path=str(self.sl_aff),
             sl_dic_path=str(self.sl_dic),
             apertium_bin_dir=str(self.bin),
             apertium_data_dir=str(self.bin.parent / "data"),
@@ -406,8 +423,8 @@ class ForeignScanBudgetTests(unittest.TestCase):
         found = self._run_pass(
             "prijevod prijevoda",
             [4.0] + [0.5] * 11 + [0.0] * 12,
-            [b"prijevod/\n", b""] + [b"prevod/\n"] * 10
-            + [b"prijevoda/\n", b""] + [b"prevoda/\n"] * 10,
+            [b"*\n", b"# prijevod 0\n"] + [b"prevod/\n"] * 10
+            + [b"*\n", b"# prijevoda 0\n"] + [b"prevoda/\n"] * 10,
             timeouts,
         )
         self.assertEqual(
@@ -433,8 +450,8 @@ class ForeignScanBudgetTests(unittest.TestCase):
             self._run_pass(
                 "prijevod prijevoda",
                 [7.0] + [0.0] * 11 + [3.0, 0.0],
-                [b"prijevod/\n", b""] + [b"prevod/\n"] * 10
-                + [b"prijevoda/\n", b""],
+                [b"*\n", b"# prijevod 0\n"] + [b"prevod/\n"] * 10
+                + [b"*\n", b"# prijevoda 0\n"],
                 timeouts,
             )
         self.assertEqual(ctx.exception.reason, FOREIGN_TOOL_FAILED)
@@ -450,7 +467,7 @@ class ForeignScanBudgetTests(unittest.TestCase):
         clock = ForeignScanBudgetTests._Clock()
         clock.advance(100.0)
         consumptions = [4.0] + [0.5] * 11
-        stdouts = [b"prijevod/\n", b""] + [b"prevod/\n"] * 10
+        stdouts = [b"*\n", b"# prijevod 0\n"] + [b"prevod/\n"] * 10
         timeouts: list[float] = []
 
         def fake_run(args: object, **kwargs: Any) -> SimpleNamespace:
@@ -465,16 +482,93 @@ class ForeignScanBudgetTests(unittest.TestCase):
         self.assertEqual(timeouts, [FOREIGN_TOOL_TIMEOUT_SECONDS] * 12)
 
 
+class ForeignSelectorVerdictTests(unittest.TestCase):
+    """Order 051-b, R1: the real Hunspell selector and the strict
+    single-input analyze-mode verdict parse.  Pure and deterministic -
+    the selector is a stem derivation and the verdict is a string
+    parse, both exercised without any live tool."""
+
+    BANNER = (
+        "@(#) International Ispell Version 3.2.06 (but really Hunspell 1.7.2)\n"
+    )
+
+    def _sel(self, aff: str, dic: str) -> str:
+        return foreign_detection._hunspell_selector(aff, dic)
+
+    def _parse(self, out: str, word: str = "dom") -> bool:
+        return foreign_detection._parse_analyze_verdict(out, word)
+
+    def test_selector_is_colocated_common_stem(self) -> None:
+        self.assertEqual(self._sel("/d/sl.aff", "/d/sl.dic"), "/d/sl")
+        self.assertEqual(
+            self._sel("/a/b/sl_SI.aff", "/a/b/sl_SI.dic"), "/a/b/sl_SI"
+        )
+
+    def test_selector_rejects_incompatible_pair(self) -> None:
+        for aff, dic in (
+            ("/d/sl.aff", "/d/other.dic"),  # different stem
+            ("/d/sl.aff", "/e/sl.dic"),  # different directory
+            ("/d/sla.aff", "/d/sl.dic"),  # wrong aff extension
+            ("/d/sl.aff", "/d/sl.txt"),  # wrong dic extension
+            ("/d/sl", "/d/sl.dic"),  # aff missing extension
+        ):
+            with self.assertRaises(ForeignToolError):
+                self._sel(aff, dic)
+
+    def test_acceptance_marker(self) -> None:
+        # A lone '*' verdict (with or without the version banner,
+        # with or without the trailing blank line) is the known word.
+        self.assertTrue(self._parse(self.BANNER + "*\n"))
+        self.assertTrue(self._parse("*\n"))
+        self.assertTrue(self._parse(self.BANNER + "*\n\n"))
+
+    def test_negative_verdicts(self) -> None:
+        # '# <word> 0' (no suggestions) and '& <word> ...' (suggestions
+        # present) are both the unknown-word negative verdict.
+        self.assertFalse(self._parse(self.BANNER + "# dom 0\n"))
+        self.assertFalse(self._parse(self.BANNER + "& dom 1 0: dome\n"))
+        self.assertFalse(self._parse("# dom 0\n"))
+        self.assertFalse(self._parse("& dom 3 0: a, b, c\n"))
+
+    def test_malformed_result_is_fail_closed(self) -> None:
+        for out in (
+            "",  # empty output
+            self.BANNER,  # banner only, no verdict
+            self.BANNER + "* dom\n",  # acceptance marker with extras
+            self.BANNER + "dom\n",  # bare echo is not a marker
+            self.BANNER + "*\n*\n",  # two verdict lines
+            self.BANNER + "& dome 1 0: dom\n",  # names another word
+            self.BANNER + "# 0\n",  # negative marker without the word
+            self.BANNER + "garbage\n",  # unrecognized line
+            self.BANNER + "Hunspell 1.7.2\n*\n",  # two banner lines
+        ):
+            with self.assertRaises(ForeignToolError):
+                self._parse(out)
+
+
 class ForeignSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.hunspell = root / "hunspell"
-        self.dic = root / "dic"
-        self.aff = root / "aff"
+        # Colocated common-stem pairs (order 051-b, R1) plus the
+        # incompatible-pair fixtures: a same-directory different-stem
+        # dic and a different-directory same-stem dic.
+        self.hr_aff = root / "hr.aff"
+        self.hr_dic = root / "hr.dic"
+        self.sl_aff = root / "sl.aff"
+        self.sl_dic = root / "sl.dic"
+        self.other_dic = root / "other.dic"
+        self.alt = root / "alt"
+        self.alt.mkdir()
+        self.alt_hr_dic = self.alt / "hr.dic"
         self.hunspell.write_text("x\n", encoding="utf-8")
-        self.dic.write_text("x\n", encoding="utf-8")
-        self.aff.write_text("x\n", encoding="utf-8")
+        self.hr_aff.write_text("x\n", encoding="utf-8")
+        self.hr_dic.write_text("x\n", encoding="utf-8")
+        self.sl_aff.write_text("x\n", encoding="utf-8")
+        self.sl_dic.write_text("x\n", encoding="utf-8")
+        self.other_dic.write_text("x\n", encoding="utf-8")
+        self.alt_hr_dic.write_text("x\n", encoding="utf-8")
         self.ap_bin = root / "apbin"
         self.ap_data = root / "apdata" / "apertium-hbs-slv"
         self.ap_bin.mkdir()
@@ -487,10 +581,10 @@ class ForeignSelectionTests(unittest.TestCase):
         base = dict(
             enabled=True,
             hunspell_path=str(self.hunspell),
-            hr_aff_path=str(self.aff),
-            hr_dic_path=str(self.dic),
-            sl_aff_path=str(self.aff),
-            sl_dic_path=str(self.dic),
+            hr_aff_path=str(self.hr_aff),
+            hr_dic_path=str(self.hr_dic),
+            sl_aff_path=str(self.sl_aff),
+            sl_dic_path=str(self.sl_dic),
             apertium_bin_dir=str(self.ap_bin),
             apertium_data_dir=str(self.ap_data.parent),
         )
@@ -524,6 +618,25 @@ class ForeignSelectionTests(unittest.TestCase):
                 GamsPolicy(enabled=True),
                 ColeslawPolicy(enabled=True),
             )
+
+    def test_enabled_incompatible_pair_fails(self) -> None:
+        # Order 051-b, R1: the Hunspell pair must be colocated under
+        # ONE common stem - a different stem, a different directory
+        # or a wrong extension each refuse startup with the fixed
+        # content-free label.
+        incompatible = (
+            {"hr_dic_path": str(self.other_dic)},  # same dir, other stem
+            {"hr_dic_path": str(self.alt_hr_dic)},  # other dir, same stem
+            {"sl_dic_path": str(self.sl_aff)},  # existing file, wrong extension
+        )
+        for over in incompatible:
+            with self.assertRaises(ReviewPolicyError) as ctx:
+                validate_foreign_selection(
+                    self._enabled_policy(**over),
+                    GamsPolicy(enabled=True),
+                    ColeslawPolicy(enabled=True),
+                )
+            self.assertEqual(ctx.exception.label, "incompatible pair")
 
     def test_disabled_paths_stay_inert(self) -> None:
         validate_foreign_selection(

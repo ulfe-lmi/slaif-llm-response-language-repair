@@ -1224,6 +1224,29 @@ def _validate_foreign_path(
             )
 
 
+def _validate_foreign_pair(aff_path: str, dic_path: str) -> None:
+    """Validate one Hunspell operator pair (order 051-b, R1): the
+    ``.aff`` and ``.dic`` files must be COLOCATED (one directory)
+    under a COMMON STEM - the real Hunspell dictionary selector is
+    that stem, and Hunspell 1.7.x rejects a selector that carries
+    the ``.dic`` extension.  An incompatible pair is a clear startup
+    refusal; neither path is echoed."""
+    aff = Path(aff_path)
+    dic = Path(dic_path)
+    if aff.suffix != ".aff" or dic.suffix != ".dic":
+        raise _fail(
+            "incompatible pair",
+            f"[{FOREIGN_SECTION}] each aff/dic pair must name the "
+            f"colocated '<stem>.aff' and '<stem>.dic' files",
+        )
+    if aff.parent != dic.parent or aff.stem != dic.stem:
+        raise _fail(
+            "incompatible pair",
+            f"[{FOREIGN_SECTION}] each aff/dic pair must share one "
+            f"colocated common stem",
+        )
+
+
 def validate_foreign_selection(
     foreign: ForeignPolicy, gams: GamsPolicy, coleslaw: ColeslawPolicy
 ) -> None:
@@ -1238,6 +1261,11 @@ def validate_foreign_selection(
     fails startup clearly; an operational tool failure at runtime
     preserves the completed original.  Fixed content-free refusal; no
     fallback exists.
+
+    Order 051-b, R1: while enabled the two Hunspell pairs must be
+    COLOCATED common stems (``<stem>.aff`` next to ``<stem>.dic``);
+    the runtime dictionary selector is derived from that validated
+    pair, and an incompatible pair refuses startup.
     """
     if not foreign.enabled:
         return
@@ -1266,3 +1294,11 @@ def validate_foreign_selection(
         (FOREIGN_AP_DATA_FIELD, foreign.apertium_data_dir),
     ):
         _validate_foreign_path(FOREIGN_SECTION, key, value, directory=True)
+    # Order 051-b, R1: colocated common-stem pairs (the real Hunspell
+    # selector is the stem; a '.dic'-suffixed selector is rejected by
+    # the tool itself).
+    for aff, dic in (
+        (foreign.hr_aff_path, foreign.hr_dic_path),
+        (foreign.sl_aff_path, foreign.sl_dic_path),
+    ):
+        _validate_foreign_pair(aff, dic)
