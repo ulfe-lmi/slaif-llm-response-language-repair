@@ -30,6 +30,7 @@ import composed_validation
 import delivery_transport
 import header_transport
 import markdown_marking
+import markdown_trigger
 import passthrough
 import repair_details
 import request_admission
@@ -881,6 +882,22 @@ def _strict_json_body(raw: bytes) -> dict[str, object]:
     return _strict_json_object(text)
 
 
+def _runtime_directive_strip(body: bytes, token: str, flavor: str) -> bytes | None:
+    """Order 053-b, R2: strict-parse one inbound request body and, when
+    the latest user text carries at least one line that EQUALS the
+    exact runtime token (outside quotes and fences), remove exactly
+    those lines and return the re-serialized request (key order and
+    every other field preserved).  ``None`` for any unparseable body
+    (duplicate keys or nonfinite numbers included), unsupported text
+    shape or no exact match: the caller then forwards the ORIGINAL
+    bytes unchanged, framing included."""
+    try:
+        request = _strict_json_body(body)
+    except (ProxyError, ValueError, OverflowError, RecursionError):
+        return None
+    return markdown_trigger.strip_latest_user_directive(request, token, flavor)
+
+
 def _safe_json_dumps(obj: dict[str, object]) -> bytes:
     r"""Serialize to UTF-8 JSON, escaping lone surrogates to keep output valid.
 
@@ -1197,6 +1214,16 @@ class RepairEngine:
     # counts as a linguistic edit: the presentation flag always stays
     # the pre-format actual-edit comparison.
     display_mark_spans: bool = False
+    # Order 053-b, R1: the request-scoped runtime Markdown trigger
+    # loaded from the SAME decoded startup snapshot ([display]
+    # allow_markdown_runtime + markdown_runtime_token).  Immutable
+    # STARTUP configuration, never request state: the per-request
+    # decision lives on the handler instance and is reset at every
+    # entry point, so it cannot persist across requests, concurrency,
+    # retries or cancellation.  Disabled by default (older files keep
+    # the exact unmarked wire and the original request bytes).
+    display_runtime_enabled: bool = False
+    display_runtime_token: str = ""
     # The ACTUAL pre-selection detector spans of THIS request (order
     # 053-a, R1): the complete (original start, original end)
     # observation the detector recorded before selection truncated
@@ -1632,10 +1659,15 @@ class RepairEngine:
                     detect_kwargs["coleslaw"] = self.coleslaw
                 # Order 053-a, R1: the optional out-list receives the
                 # ACTUAL detector spans before selection truncates
-                # them (observation only; the default call shape is
-                # otherwise unchanged).
-                _selection_pool: list = []
-                detect_kwargs["selection_pool"] = _selection_pool
+                # them (observation only).  Order 053-b: the kwarg is
+                # added ONLY when a display switch can consume the
+                # spans (the permanent switch or the enabled runtime
+                # trigger), so the default (both off) detect call
+                # keeps its exact historical call shape.
+                _selection_pool: list | None = None
+                if self.display_mark_spans or self.display_runtime_enabled:
+                    _selection_pool = []
+                    detect_kwargs["selection_pool"] = _selection_pool
                 # Order 051-a, R2: the opt-in demonstrated domain routes
                 # (grammar constructions, foreign-word route) run over
                 # the SAME immutable original and protection proof and
@@ -1677,8 +1709,16 @@ class RepairEngine:
                     policy=self.protection,
                     **detect_kwargs,
                 )
-                self._detection_spans = tuple(
-                    (candidate.start, candidate.end) for candidate in _selection_pool
+                # Spans are retained only when the pool was actually
+                # collected (both display switches off: None, as on
+                # any pre-053-a path).
+                self._detection_spans = (
+                    tuple(
+                        (candidate.start, candidate.end)
+                        for candidate in _selection_pool
+                    )
+                    if _selection_pool is not None
+                    else None
                 )
             except RuntimeCorpusError as exc:
                 # Detection queried the index: same early boundary - exact
@@ -2703,12 +2743,13 @@ def _drain_repair_outcome(engine: object) -> None:
 
 def _display_hook_for(
     engine: object,
+    runtime_display: bool = False,
 ) -> Callable[[str, dict[str, object]], tuple[str, dict[str, object]]] | None:
     # Opt-in delivered-answer Markdown marking (order 053-a, R3): the
     # shared finalization hook for BOTH inbound routes and JSON/SSE,
     # built per request exactly like the details hook.  None when the
     # engine implements no span ledger (a legacy engine keeps its
-    # exact wire) or when the [display] switch is off; the transform
+    # exact wire) or when no display switch is active; the transform
     # wiring is byte-identical in both cases.  The hook runs ONLY
     # after eligibility and repair have concluded, on the exact
     # pre-format delivered text with the complete built details
@@ -2722,7 +2763,12 @@ def _display_hook_for(
     # object.  It never re-renders source Markdown and a style-only
     # change never counts as a linguistic edit (the caller keeps the
     # pre-format actual-edit flag).
-    if not getattr(engine, "display_mark_spans", False):
+    # Order 053-b, R3: the effective switch is the permanent
+    # [display] mark_spans OR the request-local runtime trigger
+    # decision (never persisted on the shared engine).
+    if not (
+        getattr(engine, "display_mark_spans", False) or runtime_display
+    ):
         return None
     take_spans = getattr(engine, "take_detection_spans", None)
     if not callable(take_spans):
@@ -2850,7 +2896,66 @@ class _Handler(BaseHTTPRequestHandler):
                 # second response is attempted on this socket.
                 self.close_connection = True
 
+    def _maybe_activate_runtime_markdown(self, body: bytes, flavor: str) -> bytes:
+        """Order 053-b, R2/R3: request-scoped runtime Markdown
+        trigger.  Returns the forwarded body: the re-serialized
+        request with the exact directive line removed when the
+        startup feature is enabled AND the latest user text of this
+        request carries the exact token line, else the ORIGINAL
+        bytes (byte-identical wire, framing included).  On a match
+        the per-request decision is recorded on THIS handler
+        instance only (reset at every entry point, so it cannot
+        persist across requests, concurrency, retries or
+        cancellation); the shared engine keeps immutable startup
+        config only.  Route eligibility is the caller's gate (the
+        strict contract for the strict route; the existing candidate
+        checks on the passthrough route)."""
+        owner = cast(ConceptProxy, self.server)
+        token = getattr(owner.engine, "display_runtime_token", "")
+        if (
+            not getattr(owner.engine, "display_runtime_enabled", False)
+            or type(token) is not str
+            or token == ""
+        ):
+            return body
+        stripped = _runtime_directive_strip(body, token, flavor)
+        if stripped is None:
+            return body
+        self._runtime_display = True
+        return stripped
+
+    def _relay_runtime_trigger(self, body: bytes) -> bytes:
+        """Order 053-b, R2: the passthrough-route ingress gate for the
+        runtime trigger.  A single startup-config read first: when the
+        feature is disabled (the shipped default) no candidate check,
+        body parse or path work happens at all and the original bytes
+        stand.  When enabled, the existing candidate gates decide
+        route eligibility (the response-side display eligibility is
+        unchanged) and the original framing is reconstructed from the
+        returned body, so an unmatched trigger forwards the original
+        bytes byte-identical."""
+        owner = cast(ConceptProxy, self.server)
+        if not getattr(owner.engine, "display_runtime_enabled", False):
+            return body
+        relay_path = self.path.split("?", 1)[0]
+        if relay_path == "/v1/responses" and self._repair_candidate(body):
+            return self._maybe_activate_runtime_markdown(
+                body, markdown_trigger.FLAVOR_RESPONSES
+            )
+        if (
+            relay_path == chat_completion.CHAT_COMPLETIONS_PATH
+            and self._chat_candidate(body)
+        ):
+            return self._maybe_activate_runtime_markdown(
+                body, markdown_trigger.FLAVOR_CHAT
+            )
+        return body
+
     def do_POST(self) -> None:  # noqa: N802
+        # Order 053-b, R3: the request-local runtime decision is
+        # reset at the entry point, so an interrupted request can
+        # never hand it to the next one.
+        self._runtime_display = False
         if self.path != "/v1/responses":
             self.send_error(404)
             return
@@ -2957,6 +3062,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if hasattr(owner.engine, "begin_request"):
                     owner.engine.begin_request(scope)
                 scope.raise_if_cancelled()
+                # Order 053-b, R2: the request-scoped runtime
+                # Markdown trigger; the strict contract above already
+                # validated the request shape, and an unmatched or
+                # disabled trigger forwards the original bytes.
+                body = self._maybe_activate_runtime_markdown(
+                    body, markdown_trigger.FLAVOR_RESPONSES
+                )
                 forwarded = owner.forward(
                     body,
                     dict(
@@ -3004,7 +3116,7 @@ class _Handler(BaseHTTPRequestHandler):
                     details_hook = _details_hook_for(owner.engine)
                     # Order 053-a, R3: the shared display finalization
                     # hook (None unless the [display] switch is on).
-                    display_hook = _display_hook_for(owner.engine)
+                    display_hook = _display_hook_for(owner.engine, self._runtime_display)
                     if contract.stream:
                         repaired, _ = transform_sse(
                             forwarded.body,
@@ -3234,7 +3346,7 @@ class _PassthroughHandler(_Handler):
         details_hook = _details_hook_for(owner.engine)
         # Order 053-a, R3: the shared display finalization hook (None
         # unless the [display] switch is on).
-        display_hook = _display_hook_for(owner.engine)
+        display_hook = _display_hook_for(owner.engine, self._runtime_display)
         if media_type == "application/json":
             repaired, _changed = transform_json(
                 raw, owner.engine.repair, details_hook, display_hook
@@ -3281,7 +3393,7 @@ class _PassthroughHandler(_Handler):
         details_hook = _details_hook_for(owner.engine)
         # Order 053-a, R3: the shared display finalization hook (None
         # unless the [display] switch is on).
-        display_hook = _display_hook_for(owner.engine)
+        display_hook = _display_hook_for(owner.engine, self._runtime_display)
         repaired, _changed = chat_completion.transform_chat_json(
             raw, owner.engine.repair, details_hook, display_hook
         )
@@ -3294,6 +3406,10 @@ class _PassthroughHandler(_Handler):
 
     def _relay(self) -> None:
         owner = cast(ConceptProxy, self.server)
+        # Order 053-b, R3: the request-local runtime decision is
+        # reset at the entry point, so an interrupted request can
+        # never hand it to the next one.
+        self._runtime_display = False
         started = time.monotonic()
         connection: http.client.HTTPConnection | None = None
         response: http.client.HTTPResponse | None = None
@@ -3331,6 +3447,12 @@ class _PassthroughHandler(_Handler):
             scope = request_lifecycle.CancellationScope(self.connection)
             scope.start()
             cancelled = scope.cancelled
+            # Order 053-b, R2: the request-scoped runtime Markdown
+            # trigger is decided BEFORE forwarding (a no-op unless the
+            # feature is enabled at startup); an unmatched or disabled
+            # trigger forwards the original bytes and the original
+            # framing.
+            body = self._relay_runtime_trigger(body)
             # End-to-end headers (including authorization and vendor headers)
             # survive. Hop-by-hop headers, Host, and framing are reconstructed.
             excluded = passthrough.hop_headers(self.headers) | {"host", "content-length"}
@@ -3635,7 +3757,7 @@ class _PassthroughHandler(_Handler):
                             # Order 053-a, R3: the shared display
                             # finalization hook (None unless the
                             # [display] switch is on).
-                            display_hook = _display_hook_for(owner.engine)
+                            display_hook = _display_hook_for(owner.engine, self._runtime_display)
                             try:
                                 blocks_out, _changed = transform_sse_blocks(
                                     prefix,
@@ -3794,7 +3916,7 @@ class _PassthroughHandler(_Handler):
                                     # display finalization hook (None
                                     # unless the [display] switch is
                                     # on).
-                                    _display_hook_for(owner.engine),
+                                    _display_hook_for(owner.engine, self._runtime_display),
                                 )
                             except (
                                 ProxyError,
@@ -5010,6 +5132,11 @@ def main() -> int:
             grammar=coleslaw_index if grammar.enabled else None,
             foreign=foreign_route,
             display_mark_spans=display.mark_spans,
+            # Order 053-b, R1: the request-scoped runtime trigger
+            # (immutable startup config; the per-request decision is
+            # handler-local and reset at every entry point).
+            display_runtime_enabled=display.allow_markdown_runtime,
+            display_runtime_token=display.markdown_runtime_token,
         ),
         header_timeout=float(
             os.environ.get(

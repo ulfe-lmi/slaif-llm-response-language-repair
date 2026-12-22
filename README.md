@@ -118,7 +118,10 @@ model.
   correction, bold for accepted corrections, bold italic on overlap) so a
   stock Markdown renderer shows the repair activity; off by default, never a
   linguistic edit, and marked responses carry the explicit
-  `coordinate_basis: "pre_format_delivered"` metadata. See
+  `coordinate_basis: "pre_format_delivered"` metadata. A separate
+  `allow_markdown_runtime` switch (default off) lets one exact single-line
+  token in the latest user message of a request strip itself before
+  forwarding and enable the display for that request alone. See
   [INSTALL.md — Optional display marking of repaired spans](INSTALL.md#optional-display-marking-of-repaired-spans).
 - **Fail-closed** — a missing or incompatible index, or a technical failure
   of the optional repair after safe completion, returns the completed original;

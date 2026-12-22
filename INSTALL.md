@@ -872,22 +872,28 @@ partial or truncated original or edit list.
 ## Optional display marking of repaired spans
 
 The same selected TOML file may carry an optional `[display]` table with
-one key:
+up to three keys:
 
 ```toml
 [display]
 mark_spans = false
+allow_markdown_runtime = false
+# markdown_runtime_token = "MA77RK66DO55WN"
 ```
 
 | Key | Type, default | Meaning |
 | --- | --- | --- |
 | `mark_spans` | exact boolean, shipped `false` | When `true`, the delivered assistant answer carries standard Markdown emphasis around the exact repair spans, so a stock Markdown renderer (for example the stock Codex client) shows the repair activity without any special terminal client. |
+| `allow_markdown_runtime` | exact boolean, default `false` (omitted = `false`) | Enables the request-scoped runtime trigger described below. |
+| `markdown_runtime_token` | exact string, omitted by default | The exact single-line directive token. It must be a nonempty single line without surrounding whitespace whenever it is present, and `allow_markdown_runtime = true` refuses startup without it. `MA77RK66DO55WN` is the documented example token for local trials; choose your own for real use. |
 
 An older file without the `[display]` table keeps the identical disabled
-behavior. Validation is strict like the other tables: only the `mark_spans`
-key is accepted, it must be an exact boolean, and an unknown key, a
-non-table section or a non-boolean value refuses startup with a fixed
-content-free reason (no value is echoed).
+behavior, and an older file with only `mark_spans` stays byte-compatible.
+Validation is strict like the other tables: only the documented keys are
+accepted, the two boolean keys must be exact booleans and the token key an
+exact string; an unknown key, a non-table section, a wrong type, a
+malformed token or an enabled trigger without a token refuses startup with
+a fixed content-free reason (no value is echoed).
 
 **What is marked, and how.** When enabled, after the answer eligibility
 and the repair have concluded, the delivered answer may carry:
@@ -930,6 +936,50 @@ exact unmarked answer with the unmodified object.
 **Not a linguistic edit.** Marking is style only: it never counts as an
 answer-text change for the proxy's own flags or accounting, and a
 marked-without-correction response reports no edit.
+
+**Request-scoped runtime trigger.** With
+`allow_markdown_runtime = true`, a single request can turn the display on
+without the permanent switch. The trigger looks at the **latest user text
+message** of one eligible plain-text request only (the string `input` of a
+Responses request, or the content of the last user message of a Responses
+message list / a Chat Completions `messages` list, including its text
+parts) and fires only when one line of that message **equals the exact
+token**: no surrounding whitespace, no quoted (blockquote) lines, no fenced
+code block content (a fence closes only on a matching-or-longer run of the
+same fence character), and no substring matches. `CRLF` counts as a real
+line terminator. When it fires, the proxy removes exactly those directive
+lines (line plus one adjacent line terminator) before forwarding upstream
+— the rest of the prompt, every message field and the message order are
+preserved — and applies the display to that one request's answer even when
+`mark_spans = false`. Older messages, developer/system/assistant/tool
+content and every other field are never scanned. The decision is
+request-local: it cannot persist across requests, concurrency, retries or
+cancellation, and the next request without the directive is forwarded
+byte-identical and delivered unmarked. When the feature is disabled (the
+shipped default) or the token does not match, the request bytes and their
+framing reach upstream unchanged.
+
+Precedence: the effective display switch for a request is the permanent
+`mark_spans` **or** the runtime trigger. When the trigger matches, the
+directive line is removed even if `mark_spans = true`.
+
+Stock Codex trial prompt (copy into a Codex chat; the directive line must
+stand alone, on its own line, exactly as configured; the blank line makes
+the directive unambiguous):
+
+```text
+Dobesedno ponovi samo ta stavek: To je presenetliv zapisano, to je presenetliv zapisano.
+
+MA77RK66DO55WN
+```
+
+The proxy strips the directive line before upstream forwarding, and the
+model's verbatim repeat of the fixture sentence gives the detector its two
+known occurrences, so the marked delivery is repeatable without a hosted
+LLM-dependent phrasing.
+
+Only supported inbound shapes are eligible (the existing Responses and
+Chat Completions candidate gates); anything else is forwarded unchanged.
 
 **Conversation history.** The marked Markdown is part of the delivered
 assistant text: it accumulates in the conversation history your

@@ -1119,13 +1119,45 @@ user data is never recursively removed.
 ### 13.2 Optional delivered-answer display marking (opt-in)
 
 The optional `[display]` table in the same immutable startup TOML snapshot
-carries exactly one strict key, `mark_spans` (exact boolean; shipped default
-`false`; an older file without the table keeps the same disabled default;
-an unknown key, a non-table section or a non-boolean value refuses startup
-with the same fixed content-free refusal style as the other tables).  It is
-a pure display option: it changes no detection, review, acceptance,
+carries three strict keys: `mark_spans` (exact boolean; shipped default
+`false`), `allow_markdown_runtime` (exact boolean, default `false`) and
+`markdown_runtime_token` (exact string, omitted by default; whenever
+present it must be a nonempty single line without surrounding whitespace,
+and `allow_markdown_runtime = true` without it refuses startup).  An older
+file without the table, or with only `mark_spans`, keeps the identical
+disabled default; an unknown key, a non-table section, a wrong type, a
+malformed token or an enabled trigger without a token refuses startup with
+the same fixed content-free refusal style as the other tables.  It is a
+pure display option: it changes no detection, review, acceptance,
 selection, budget or repair semantics and makes no extra detector or
 reviewer call.
+
+Request-scoped runtime trigger (order 053-b): with `allow_markdown_runtime
+= true`, the effective display switch for ONE request is the permanent
+switch OR the trigger.  The proxy scans the LATEST user text message of
+one eligible plain-text request only - the string `input` of a Responses
+request, or the content (string or text parts) of the last user message of
+a Responses message list or a Chat Completions `messages` list - for a line
+that EQUALS the exact token: no surrounding whitespace; quoted
+(blockquote) lines, fenced code block content (a fence closes only on a
+matching-or-longer run of the same fence character) and a bare line that
+is the lazy continuation of a quoted paragraph (until an empty line or a
+clearly new block) never trigger; token substrings never trigger; `CRLF`
+is a real line terminator and the surrounding bytes are preserved.  On a
+match the proxy removes exactly those directive lines (line plus one
+adjacent line terminator) BEFORE upstream forwarding - the rest of the
+prompt, every message field and the message order preserved, the byte
+framing reconstructed for the changed body - and applies the display to
+that one request's answer even when `mark_spans = false`; an unmatched,
+disabled or unsupported input forwards the original bytes and framing
+unchanged.  The decision is request-local (never on the shared engine): it
+is reset at every handler entry point, so it cannot persist across
+requests, concurrency, retries or cancellation, and the next request
+without the directive is forwarded byte-identical and delivered unmarked.
+Only the existing route candidate gates decide eligibility; older messages
+and every non-user, non-text field are never scanned, and the
+response-side display eligibility, metadata proof and conservative skips
+are unchanged.
 
 When true, the delivered assistant answer may carry standard Markdown
 emphasis directly in the answer, so a stock renderer (e.g. the stock Codex
@@ -1494,3 +1526,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | One optional `[display]` table in the same immutable TOML snapshot (`mark_spans`, exact boolean, shipped `false`, absent table the same disabled default, strict validation consistent with the other tables) and the §13.2 opt-in delivered-answer display marking: standard Markdown emphasis inserted into the delivered assistant answer only after eligibility and repair have concluded, via the shared finalization of BOTH inbound routes (Responses and Chat) and BOTH transports (JSON and SSE) - italic for actual detector spans that were not accepted edits (kept, or selection-truncated and never reviewed), bold for accepted edit spans, bold italic on overlap; the spans are the detector's actual pre-selection observation (no extra detector or reviewer call) plus the accepted edit map mapped to delivered coordinates by the exact length changes; conservative skip rules (ambiguous delimiter insertion, unprovable delivered image, and abutting differently styled intervals both skipped with the exact boundary preserved) failing closed to the unmarked answer; the explicit `coordinate_basis: "pre_format_delivered"` field on marked responses only, with `repaired_*` staying the pre-format proof; the worst-case size re-check against the same 1,048,576-byte cap before delivery; a style-only change never counts as a linguistic edit (the actual-edit flag stays the pre-format comparison and the deltas carry the final text); the shipped `repair-proxy.toml` carries the disabled `[display]` table; operator docs (INSTALL, README) and the compact projection. |
 | Preserved | The unmarked wire and behavior byte-identical at the shipped default; detection, review, acceptance, selection, budgets, envelopes and failure semantics; the automatic details object on unmarked responses (byte-identical, no field added); the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.15, PLAN/CRITICAL and every unrelated default. |
 | Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-HTTP entry-point checks for Responses and Chat, JSON and SSE (config default, detection without review, accepted edit/overlap, Unicode, protected text, guard-skip fallback), a small local offline demonstration with the exact expected Markdown, and the transport regressions are actual and source-bound under the pinned Pandoc; final CI recorded independently. No future pass claim. |
+
+### 18.17 Current revision (2.15, 2026-12-22)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `828986741009da17c22b2c2e396fbc66dc075328` |
+| Prior architecture | 2.14, SHA-256 `fa37861783a49d64b4c83b9c3a91a1b1f200cc690c782c0efef64de76acf69d2` |
+| Authority and class | Owner: the request-scoped runtime Markdown trigger as a supplement to the permanent marking on the same PR (order 053-b; provenance H: owner approved the configurable standalone runtime token and stripping it before upstream forwarding, A: the proxy owns inbound prompts, request-local state and final Markdown formatting, E: the published 053-a implementation on the same PR); D0 reversible request-local option, shipped disabled. |
+| Bounded change | Two more strict keys in the same `[display]` table (`allow_markdown_runtime`, exact boolean, default `false`; `markdown_runtime_token`, exact nonempty single-line token without surrounding whitespace, required when enabled) and the request-scoped runtime trigger: the latest user text message of one eligible plain-text request (Responses string input or message `input_text` parts; Chat `messages` text parts) is scanned for a line that EQUALS the exact token (no surrounding whitespace; quoted lines, fenced code blocks with matching-run closers and quoted-paragraph lazy continuations, and substrings never trigger; `CRLF` a real terminator); a match removes exactly those directive lines (line plus one adjacent terminator) before upstream forwarding with the framing reconstructed for the changed body, activates the display for that one request alone (effective switch = permanent OR runtime) even when `mark_spans` is false, and is recorded as request-local handler state reset at every entry point so it cannot persist across requests, concurrency, retries or cancellation; unmatched, disabled or unsupported input forwards the original bytes and framing unchanged; the response-side display eligibility, metadata proof and conservative skips are unchanged. |
+| Preserved | The default-off wire, request bytes and startup behavior byte-identical; detection, review, acceptance, selection, budgets, envelopes and failure semantics; the 053-a permanent switch and its metadata contract; the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.16, PLAN/CRITICAL and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-listener ingress checks (trigger stripped upstream plus trigger-only marking with the permanent switch false, the next request unmarked and byte-identical, older-message, quoted, fenced, quoted-continuation and substring negatives, disabled-token and permanent-only cases, both inbound routes, config startup refusals) and the 053-a focused marking checks are actual and source-bound under the pinned Pandoc; final CI recorded independently. No future pass claim. |

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -51,10 +52,15 @@ from tests.test_responses_contract import (  # noqa: E402
 from tests.test_review_batch import (  # noqa: E402
     TEXT,
     _build_corpus,
+    _contract_body,
     _FakeUpstream,
     _real_spec,
 )
-from tests.test_scaled_review_integration import _Harness  # noqa: E402
+from tests.test_scaled_review_integration import (  # noqa: E402
+    _Harness,
+    _post_to_proxy,
+    _read_http_response,
+)
 
 #: The standard two-occurrence fixture answer (test_review_batch TEXT).
 _MARKED_BOTH_KEPT = (
@@ -624,6 +630,412 @@ class ChatDisplayIntegrationTests(unittest.TestCase):
         self.assertLess(finish_positions[0], usage_positions[0])
         self.assertLess(usage_positions[0], done_positions[0])
         self.assertEqual(len(_FakeUpstream.recorded), 1)
+
+
+#: Order 053-b (draft): the documented example runtime directive token.
+_RUNTIME_TOKEN = "MA77RK66DO55WN"
+
+
+class RuntimeTriggerIngressTests(unittest.TestCase):
+    """Order 053-b (private draft): the request-scoped runtime trigger
+    at the actual strict-JSON Responses listener with the real engine."""
+
+    def setUp(self) -> None:
+        self.records: list[dict[str, object]] = []
+        self.observed = threading.Event()
+        self.harness: _Harness | None = None
+
+    def tearDown(self) -> None:
+        if self.harness is not None:
+            self.harness.close()
+
+    def _post(self, body: bytes) -> tuple[int, dict[str, str], bytes]:
+        assert self.harness is not None
+        client = socket.create_connection(
+            ("127.0.0.1", self.harness.proxy_server.server_port), timeout=20
+        )
+        try:
+            _post_to_proxy(client, body)
+            return _read_http_response(client)
+        finally:
+            client.close()
+
+    def _answer_and_details(
+        self, body: bytes
+    ) -> tuple[str, dict[str, object] | None]:
+        value = json.loads(body.decode("utf-8"))
+        text = value["output"][0]["content"][0]["text"]
+        return text, value.get("llm_language_repair")
+
+    def _upstream_input(self, index: int = -1) -> object:
+        assert self.harness is not None
+        recorded = self.harness.main_requests[index]
+        return json.loads(recorded["body"].decode("utf-8"))["input"]
+
+    def test_runtime_trigger_stripped_upstream_and_marks_alone(self) -> None:
+        # The permanent switch is EXPLICITLY false: the standalone
+        # directive line alone activates marking for exactly this
+        # request, and the exact token is absent from the forwarded
+        # upstream payload.
+        self.harness = _Harness(
+            TEXT,
+            self.records,
+            self.observed,
+            display_mark_spans=False,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        prompt = "Odgovori v slovenščini.\n" + _RUNTIME_TOKEN
+        status, _headers, body = self._post(_contract_body(False, prompt))
+        self.assertEqual(status, 200)
+        text, details = self._answer_and_details(body)
+        self.assertEqual(text, _MARKED_EDIT_T0)
+        cast = cast_details(details)
+        self.assertEqual(cast["status"], "complete")
+        self.assertEqual(cast["coordinate_basis"], "pre_format_delivered")
+        self.assertEqual(len(self.harness.reviewer.requests), 1)
+        # The forwarded input is the prompt WITHOUT the directive line
+        # (line plus its preceding separator newline removed).
+        self.assertEqual(self._upstream_input(), "Odgovori v slovenščini.")
+        self.assertNotIn(
+            _RUNTIME_TOKEN,
+            self.harness.main_requests[-1]["body"].decode("utf-8"),
+        )
+
+    def test_stock_codex_message_list_trigger_marks(self) -> None:
+        # The stock Codex-shaped request, not the string shortcut:
+        # the latest role:"user" message carries an input_text part
+        # with a MULTILINE prompt and the exact token on an interior
+        # line - stripped upstream, answer marked (permanent switch
+        # false).
+        self.harness = _Harness(
+            TEXT,
+            self.records,
+            self.observed,
+            display_mark_spans=False,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        prompt = (
+            "Odgovori v sloven\u0161cini.\n"
+            + _RUNTIME_TOKEN
+            + "\nNato pojasni v dveh stavkih."
+        )
+        body = json.dumps(
+            {
+                "model": "m",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": prompt},
+                        ],
+                    }
+                ],
+                "store": False,
+                "stream": False,
+            },
+            separators=(",", ":"),
+        ).encode()
+        status, _headers, resp = self._post(body)
+        self.assertEqual(status, 200)
+        text, details = self._answer_and_details(resp)
+        self.assertEqual(text, _MARKED_EDIT_T0)
+        cast = cast_details(details)
+        self.assertEqual(cast["status"], "complete")
+        self.assertEqual(cast["coordinate_basis"], "pre_format_delivered")
+        self.assertEqual(len(self.harness.reviewer.requests), 1)
+        # Upstream: the input_text part is the prompt WITHOUT the
+        # directive line (interior line removed, both surrounding
+        # lines exact); message structure and order preserved.
+        upstream = json.loads(
+            self.harness.main_requests[-1]["body"].decode("utf-8")
+        )
+        self.assertEqual(
+            upstream["input"],
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "Odgovori v sloven\u0161cini.\n"
+                                "Nato pojasni v dveh stavkih."
+                            ),
+                        },
+                    ],
+                }
+            ],
+        )
+        self.assertNotIn(
+            _RUNTIME_TOKEN,
+            self.harness.main_requests[-1]["body"].decode("utf-8"),
+        )
+
+    def test_next_request_unmarked_and_bytes_unchanged(self) -> None:
+        # The runtime decision cannot persist across requests: the
+        # next request on the same owned proxy, without the directive,
+        # is delivered unmarked and forwarded byte-identical.
+        self.harness = _Harness(
+            TEXT,
+            self.records,
+            self.observed,
+            display_mark_spans=False,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        prompt = "Odgovori v slovenščini.\n" + _RUNTIME_TOKEN
+        status, _headers, body = self._post(_contract_body(False, prompt))
+        self.assertEqual(status, 200)
+        self.assertEqual(self._answer_and_details(body)[0], _MARKED_EDIT_T0)
+        plain_body = _contract_body(False, "Odgovori v slovenščini.")
+        status, _headers, body = self._post(plain_body)
+        self.assertEqual(status, 200)
+        text, details = self._answer_and_details(body)
+        self.assertEqual(
+            text, "To je tako zapisano, to je presenetliv zapisano."
+        )
+        self.assertNotIn("*", text)
+        self.assertNotIn("coordinate_basis", details or {})
+        # main_requests accumulates across exchanges: index 1 is the
+        # second upstream payload - byte-identical (no rewrite path).
+        self.assertEqual(self.harness.main_requests[1]["body"], plain_body)
+
+    def test_older_user_message_token_preserved(self) -> None:
+        # The directive counts only in the LATEST user message: a
+        # token line in an older user message is plain content - no
+        # strip, no marking, byte-identical forward.
+        self.harness = _Harness(
+            TEXT,
+            self.records,
+            self.observed,
+            display_mark_spans=False,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        body = json.dumps(
+            {
+                "model": "m",
+                "input": [
+                    {"role": "user", "content": "Staro.\n" + _RUNTIME_TOKEN},
+                    {"role": "user", "content": "Noben token tu."},
+                ],
+                "store": False,
+                "stream": False,
+            },
+            separators=(",", ":"),
+        ).encode()
+        status, _headers, resp = self._post(body)
+        self.assertEqual(status, 200)
+        text, _details = self._answer_and_details(resp)
+        self.assertNotIn("*", text)
+        self.assertEqual(self.harness.main_requests[-1]["body"], body)
+
+    def test_fenced_and_quoted_token_preserved(self) -> None:
+        # A token line inside a fenced code block, or a blockquoted
+        # token line, is quoted literal content: no strip, no
+        # marking, byte-identical forward.  Includes the parser
+        # regression subcase: a 4-backtick opening fence, a
+        # 3-backtick line INSIDE it (which must not close the
+        # longer fence), the standalone token, then the 4-backtick
+        # closing fence - the token must stay protected in the
+        # recorded upstream prompt.
+        self.harness = _Harness(
+            TEXT,
+            self.records,
+            self.observed,
+            display_mark_spans=False,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        prompt = (
+            "Poglej blok:\n"
+            "```\n"
+            + _RUNTIME_TOKEN
+            + "\n```\n"
+            "> "
+            + _RUNTIME_TOKEN
+            + "\nDolgi blok:\n"
+            + "````\n"
+            + "```\n"
+            + _RUNTIME_TOKEN
+            + "\n````\n"
+            "Nadaljuj."
+        )
+        body = _contract_body(False, prompt)
+        status, _headers, resp = self._post(body)
+        self.assertEqual(status, 200)
+        text, _details = self._answer_and_details(resp)
+        self.assertNotIn("*", text)
+        self.assertEqual(self.harness.main_requests[-1]["body"], body)
+    def test_runtime_disabled_token_is_plain_content(self) -> None:
+        # allow_markdown_runtime disabled (the fixture kwarg omitted,
+        # i.e. display_runtime_token=None): the token line is ordinary
+        # content - no strip, no marking, forwarded byte-identical.
+        self.harness = _Harness(TEXT, self.records, self.observed)
+        body = _contract_body(
+            False, "Odgovori v sloven\u0161cini.\n" + _RUNTIME_TOKEN
+        )
+        status, _headers, resp = self._post(body)
+        self.assertEqual(status, 200)
+        text, details = self._answer_and_details(resp)
+        self.assertNotIn("*", text)
+        self.assertNotIn("coordinate_basis", details or {})
+        self.assertEqual(self.harness.main_requests[-1]["body"], body)
+
+
+
+class ChatRuntimeTriggerStreamTests(unittest.TestCase):
+    """Order 053-b (private draft): the runtime trigger on the
+    transparent Chat SSE route, reusing the existing Chat fixture
+    (ChatUpstream + _FakeUpstream + real engine + passthrough
+    proxy): the exact token line is removed from the latest user
+    message before upstream forwarding, the marked answer is
+    delivered on the held stream with the permanent switch false,
+    and the ordinary next request is unaffected."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        ChatUpstream.source = b"chat upstream body"
+        ChatUpstream.status = 200
+        ChatUpstream.content_type = "application/json"
+        ChatUpstream.recorded = []
+        ChatUpstream.stream_gate = None
+        ChatUpstream.chunk_written = None
+        ChatUpstream.extra_headers = []
+        _FakeUpstream.recorded = []
+        _FakeUpstream.status = 200
+        _FakeUpstream.delay = 0.0
+        _FakeUpstream.payload = _review_payload(_EDIT_T0_KEEP_T1)
+        self.main = ThreadingHTTPServer(("127.0.0.1", 0), ChatUpstream)
+        self.review = ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)
+        reviewer = ResponsesReviewer(
+            f"http://127.0.0.1:{self.review.server_port}/v1",
+            "synthetic",
+            api_key="review-key",
+            policy=TWO_TARGET_FIXTURE_POLICY,
+        )
+        self.engine = proxy.RepairEngine(
+            _build_corpus(Path(self.temp.name)),
+            reviewer,
+            pandoc=_real_spec(),
+            policy=TWO_TARGET_FIXTURE_POLICY,
+            display_mark_spans=False,
+            # 053-b runtime settings (primary-owned engine names).
+            display_runtime_enabled=True,
+            display_runtime_token=_RUNTIME_TOKEN,
+        )
+        self.proxy = proxy.ConceptProxy(
+            ("127.0.0.1", 0),
+            f"http://127.0.0.1:{self.main.server_port}/v1",
+            self.engine,
+            passthrough_mode=True,
+        )
+        self.servers = [self.proxy, self.main, self.review]
+        self.threads = []
+        for server in self.servers:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            self.threads.append(thread)
+
+    def tearDown(self) -> None:
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        for thread in self.threads:
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.temp.cleanup()
+
+    def request(self, body: bytes) -> tuple[int, bytes]:
+        client = http.client.HTTPConnection(
+            "127.0.0.1", self.proxy.server_port, timeout=20
+        )
+        client.request("POST", "/v1/chat/completions", body=body)
+        response = client.getresponse()
+        result = response.status, response.read()
+        client.close()
+        return result
+
+    def chat_body(self, content: str, stream: bool = False) -> bytes:
+        return json.dumps(
+            {
+                "model": "synthetic",
+                "messages": [{"role": "user", "content": content}],
+                "stream": stream,
+            },
+            ensure_ascii=False,
+        ).encode()
+
+    def chunk(self, delta: dict[str, object], finish: str | None = None) -> str:
+        choice: dict[str, object] = {"index": 0, "delta": delta}
+        if finish is not None:
+            choice["finish_reason"] = finish
+        value = {
+            "id": "chatcmpl-9",
+            "object": "chat.completion.chunk",
+            "created": 123,
+            "model": "synthetic",
+            "choices": [choice],
+        }
+        return "data: " + json.dumps(value, ensure_ascii=False) + "\n\n"
+
+    def _stream_text(self, body: bytes) -> str:
+        parts: list[str] = []
+        for line in body.split(b"\n"):
+            if not line.startswith(b"data: "):
+                continue
+            payload = line[6:]
+            if payload == b"[DONE]":
+                continue
+            value = json.loads(payload)
+            for choice in value.get("choices", []):
+                delta = choice.get("delta")
+                if (
+                    isinstance(delta, dict)
+                    and isinstance(delta.get("content"), str)
+                ):
+                    parts.append(delta["content"])
+        return "".join(parts)
+
+    def test_chat_sse_runtime_trigger_strips_marks_next_untouched(self) -> None:
+        usage_chunk = (
+            'data: {"id":"chatcmpl-9","object":"chat.completion.chunk",'
+            '"created":123,"model":"synthetic","choices":[],'
+            '"usage":{"prompt_tokens":5,"completion_tokens":6,'
+            '"total_tokens":11}}\n\n'
+        )
+        ChatUpstream.content_type = "text/event-stream"
+        ChatUpstream.source = (
+            self.chunk({"role": "assistant", "content": "To je presenetliv"})
+            + self.chunk({"content": " zapisano, to je presenetliv zapisano."})
+            + self.chunk({}, finish="stop")
+            + usage_chunk
+            + "data: [DONE]\n\n"
+        ).encode()
+        # (1) Triggered streaming request: the exact token line is
+        # removed from the latest user message upstream (surrounding
+        # text exact) and the marked answer is delivered once.
+        triggered = self.chat_body(
+            "Odgovori v sloven\u0161cini.\n" + _RUNTIME_TOKEN, stream=True
+        )
+        status, body = self.request(triggered)
+        self.assertEqual(status, 200)
+        recorded = ChatUpstream.recorded[-1][2]
+        self.assertNotIn(_RUNTIME_TOKEN.encode("utf-8"), recorded)
+        upstream = json.loads(recorded.decode("utf-8"))
+        self.assertEqual(
+            upstream["messages"],
+            [{"role": "user", "content": "Odgovori v sloven\u0161cini."}],
+        )
+        self.assertIs(upstream["stream"], True)
+        self.assertEqual(self._stream_text(body), _MARKED_EDIT_T0)
+        # (2) Ordinary next request on the same proxy: unaffected -
+        # forwarded byte-identical and delivered unmarked.
+        plain = self.chat_body("Odgovori v sloven\u0161cini.", stream=True)
+        status, body = self.request(plain)
+        self.assertEqual(status, 200)
+        self.assertEqual(ChatUpstream.recorded[-1][2], plain)
+        self.assertEqual(
+            self._stream_text(body),
+            "To je tako zapisano, to je presenetliv zapisano.",
+        )
 
 
 if __name__ == "__main__":

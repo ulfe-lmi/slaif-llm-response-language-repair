@@ -357,8 +357,21 @@ apertium_data_dir = ""
 # a linguistic edit; ambiguous delimiter insertion skips the span or
 # fails closed to the unmarked answer.
 #
-# Strict: only the mark_spans key is accepted and it must be an exact
-# boolean; unknown keys, a non-table section or a non-boolean value
-# refuse startup (no value echoed).
+# Optional request-scoped runtime trigger (order 053-b, disabled by
+# default): with allow_markdown_runtime = true, a line in the LATEST
+# user text message that EQUALS markdown_runtime_token exactly (no
+# surrounding whitespace, not quoted or fenced) is removed before
+# upstream forwarding and turns the Markdown display on for that one
+# request alone, even when mark_spans is false.  The token must be a
+# nonempty single line without surrounding whitespace; enablement
+# without a token refuses startup (no value echoed).  The example
+# token below is for local trials; choose your own for real use.
+#
+# Strict: only the documented keys are accepted; the two boolean keys
+# must be exact booleans, the token key an exact string; unknown
+# keys, a non-table section, wrong types, a malformed token or an
+# enabled trigger without a token refuse startup (no value echoed).
 [display]
 mark_spans = false
+allow_markdown_runtime = false
+# markdown_runtime_token = "MA77RK66DO55WN"

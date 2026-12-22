@@ -817,6 +817,7 @@ class _Harness:
         corpus_factory: Callable[[Path], Path] | None = None,
         policy: object | None = None,
         display_mark_spans: bool | None = None,
+        display_runtime_token: str | None = None,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = (corpus_factory or _build_corpus)(Path(self.temp.name))
@@ -864,6 +865,14 @@ class _Harness:
         # epoch); True selects the opt-in Markdown marking.
         if display_mark_spans is not None:
             engine_kwargs["display_mark_spans"] = display_mark_spans
+        # Order 053-b: the request-scoped runtime trigger is OMITTED
+        # when not supplied (the engine keeps its disabled default);
+        # a token string enables the trigger for the owned proxy
+        # (None keeps the shared fixture unchanged for all existing
+        # tests).
+        if display_runtime_token is not None:
+            engine_kwargs["display_runtime_enabled"] = True
+            engine_kwargs["display_runtime_token"] = display_runtime_token
         engine = proxy.RepairEngine(self.db, reviewer, **engine_kwargs)
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),

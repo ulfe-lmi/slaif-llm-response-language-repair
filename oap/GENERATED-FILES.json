@@ -16,14 +16,14 @@
    "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
   },
   "ARCHITECTURE-for-agents.md": {
-   "bytes": 19999,
+   "bytes": 19982,
    "class": "generated",
-   "sha256": "8ead7bfdb23823208eda1d806c2b1856e908c54e7c0d32a5e0a8915d8f62e1d6"
+   "sha256": "f4a8708b369d353da36bff2d678f5645c6986a2aa1b149740d08067c86da6f52"
   },
   "ARCHITECTURE.md": {
-   "bytes": 130547,
+   "bytes": 135658,
    "class": "immutable",
-   "sha256": "fa37861783a49d64b4c83b9c3a91a1b1f200cc690c782c0efef64de76acf69d2"
+   "sha256": "c3b093b1affd64399fdc7343b8cff631f79cd0b512523c2f8043f84a49d2ac95"
   },
   "CRITICAL.md": {
    "bytes": 10684,
@@ -31,9 +31,9 @@
    "sha256": "a9ea5fa5db2affabf0f85710f41e37e73b108c0236a58b7efb9c17cb36a07e9e"
   },
   "INSTALL.md": {
-   "bytes": 55837,
+   "bytes": 58925,
    "class": "generated",
-   "sha256": "ddf90d37a775fac8752ec5f826a44ed0c7a762c242278426406b8c1f7aaea20f"
+   "sha256": "e597290553a90a1659399adebee715335ff9c030703a62ecc48e144a9b6ae8fc"
   },
   "LICENSE": {
    "bytes": 11357,
@@ -56,9 +56,9 @@
    "sha256": "fd49f411d3f49cfb132994ae6b4b3737a69b14407b673e8cd31b5f183417d60b"
   },
   "README.md": {
-   "bytes": 8975,
+   "bytes": 9189,
    "class": "generated",
-   "sha256": "6f0a4b8a605a1b90ff3e22048cb235aecc30dd0cbe6ad2106cc966df76882d57"
+   "sha256": "159c4f8c5b5e8c7d49a67f4f80fc6dfc16428b745866f7bd46b88451c9416204"
   },
   "SECURITY.md": {
    "bytes": 2266,
@@ -426,14 +426,14 @@
    "sha256": "0a0ebb38c04b03d56344e78cb5926ebb0b2bcffce55ef4b8fa2d4a4ee955aa4c"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 86346,
+   "bytes": 86676,
    "class": "generated",
-   "sha256": "acc3ecdb1cd63a275e8c7599d1ae5b64ba3d63c5a55c981ffa7ea4559772a6ed"
+   "sha256": "e74d31e1ee934a94a30d1e20eb339836735eb8b280a6792498d7aca99ef694bf"
   },
   "oap/governance/MANIFEST.json": {
-   "bytes": 105421,
+   "bytes": 105634,
    "class": "generated",
-   "sha256": "fee14bc48b1ef403022efd0b96640bc8b571d273f8b3a5d09a54bee2725e8f53"
+   "sha256": "2c23b4e34f9185f5933409c329d18e1ed5dd88b7e928b3c7eded4f537de4bd5b"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,

@@ -62,4 +62,4 @@ jobs:
         run: git diff --exit-code 4507cc78e333c0e48226b64266121171b7b8cea8 -- PLAN.md CRITICAL.md oap/bootstrap-sources.lock.json docs/bootstrap
 
       - name: Candidate governance review bound to order 047-a
-        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/053-a-markdown-marking.md --order-sha256 ffd33ee7c157ec41065dba742adeeaaf3afaf74baa075e812f2064a14a76ad3d --accepted-ref 25bab1fec935d8f87f2860add8fe356606135f53 --order-id 053-a
+        run: python3.12 oap/bin/oap_cli.py candidate-review --repo-root . --order oap/orders/053-b-markdown-runtime-trigger.md --order-sha256 459a2f8bff808fdc768503c46f3f8f854f72e936e7e239cfe67aa70959c9dea6 --accepted-ref 828986741009da17c22b2c2e396fbc66dc075328 --order-id 053-b
