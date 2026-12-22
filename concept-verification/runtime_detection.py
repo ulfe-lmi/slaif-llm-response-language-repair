@@ -605,6 +605,7 @@ def detect(
     policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     coleslaw: ColeslawIndex | None = None,
     domain_candidates: Sequence[Candidate] | None = None,
+    selection_pool: list[Candidate] | None = None,
 ) -> list[Candidate]:
     """Source-compatible runtime detection (order 029-b).
 
@@ -639,6 +640,15 @@ def detect(
     ``coleslaw_suggestions`` evidence and their route label in the
     ``grammar_route`` / ``foreign_route`` evidence; no re-detection on
     edits happens here.
+
+    ``selection_pool`` (order 053-a, R1) is an optional out-list: when
+    given, it receives the COMPLETE actual detector candidate spans
+    (original start/end order) BEFORE the deterministic non-overlap
+    selection and the length-scaled maximum truncate them - kept,
+    unreviewed and cap-dropped spans included.  It is a read-only
+    observation: no second evidence pass, no scoring change, no
+    re-detection; the default ``None`` keeps every existing call
+    unchanged.
     """
     if mode not in ("unigram-only", "local-context"):
         raise ValueError("unknown detector mode")
@@ -704,6 +714,12 @@ def detect(
             # deterministic selection (score sort, strict non-overlap,
             # length-scaled maximum).
             candidates.extend(domain_candidates)
+    if selection_pool is not None:
+        # Order 053-a, R1: expose the actual pre-selection detector
+        # spans (observation only; the selection below is unchanged).
+        selection_pool.extend(
+            sorted(candidates, key=lambda item: (item.start, item.end))
+        )
     cap = maximum
     if cap <= 0:
         return []

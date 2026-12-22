@@ -117,6 +117,15 @@ def _worst_case_encoding(extension: dict[str, object]) -> bytes:
     ).encode("ascii")
 
 
+def worst_case_bytes(extension: dict[str, object]) -> int:
+    """The exact bounded worst-mode serialized size of one details
+    object (order 053-a, R3): the same ensure_ascii=True worst case
+    the build_complete cap decision uses, exposed so a caller that
+    extends the object (the explicit coordinate-basis field of a
+    marked response) can re-verify the cap before delivery."""
+    return len(_worst_case_encoding(extension))
+
+
 def build_complete(
     original: str,
     edits: Sequence[Edit],

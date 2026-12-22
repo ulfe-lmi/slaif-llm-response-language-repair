@@ -1116,6 +1116,76 @@ unknown upstream field by that name may already be present untouched; defined
 `logprobs` removal still applies where recognized). A same-named field inside
 user data is never recursively removed.
 
+### 13.2 Optional delivered-answer display marking (opt-in)
+
+The optional `[display]` table in the same immutable startup TOML snapshot
+carries exactly one strict key, `mark_spans` (exact boolean; shipped default
+`false`; an older file without the table keeps the same disabled default;
+an unknown key, a non-table section or a non-boolean value refuses startup
+with the same fixed content-free refusal style as the other tables).  It is
+a pure display option: it changes no detection, review, acceptance,
+selection, budget or repair semantics and makes no extra detector or
+reviewer call.
+
+When true, the delivered assistant answer may carry standard Markdown
+emphasis directly in the answer, so a stock renderer (e.g. the stock Codex
+client) shows the repair activity without any special terminal client:
+
+| Coverage | Style |
+| --- | --- |
+| actual detector span that was not an accepted edit (kept, or selection-truncated and never reviewed) | italic (`*`) |
+| accepted edit span | bold (`**`) |
+| detector span and accepted edit overlapping the same interval | bold italic (`***`) |
+
+The spans are the ACTUAL pre-selection detector observation of the one
+detection pass (original code-point coordinates, including kept spans and
+spans the selection truncation never reviewed) plus the accepted edit map of
+the built details object, mapped to delivered coordinates using only the
+accepted edits' exact length changes.  Visible formatting is added only
+once, after answer eligibility and repair have concluded, in the shared
+finalization used by BOTH inbound routes (Responses and Chat) and BOTH
+transports (JSON and SSE).  The unformatted repaired answer and its
+original-offset proof stay distinct from the display: the source Markdown is
+never re-rendered, re-parsed or reflowed; only delimiter runs are inserted
+around proven delivered-coordinate intervals, and plain text, protected
+structures, existing Markdown meaning, graphemes and whitespace are
+preserved outside the inserted runs.
+
+Conservative skip rules: a span whose delimiter insertion is ambiguous -
+an immediately adjacent existing `*`, `_` or `` ` `` delimiter, a
+delimiter/link/autolink/escape marker inside the span, whitespace at a span
+edge, or a line break inside the span - is skipped (left unmarked), never a
+whole-answer failure; a span whose delivered image is not provable (partial
+overlap with an accepted edit, or a position inside a replaced region) is
+skipped; abutting DIFFERENTLY styled intervals (whose closing and opening
+delimiter runs would concatenate into a 4-5 delimiter run at the shared
+boundary) are both skipped, with the exact boundary text preserved.  When
+nothing qualifies, the answer is delivered exactly unmarked.
+
+Metadata contract: the automatic `llm_language_repair` object remains the
+authoritative pre-format proof - `original_text` is the exact original,
+`edits` the accepted edits, and the `repaired_*` coordinates refer to the
+exact pre-format delivered text (the unformatted repaired answer,
+reconstructable as `original_text` plus the `edits`).  ONLY marked responses
+add one explicit field, `coordinate_basis: "pre_format_delivered"`, to that
+object, documenting that the delivered answer additionally carries the
+documented delimiter insertions; unmarked responses keep the object
+byte-identical (no field added).  Marking happens only when the bounded
+metadata proof can accompany the answer: the finalization re-checks the
+worst-case serialized size of the extended object against the same
+1,048,576-byte cap, and any cap overflow, incomplete ledger or non-complete
+status fails closed to the exact unmarked answer with the unmodified object.
+
+A style-only change never counts as a linguistic edit: the actual-edit flag
+that handlers, cache validators and Content-Length decisions key off stays
+the pre-format comparison, while the delivered deltas carry the FINAL
+(possibly marked) text so each transport reconstructs it exactly.  The
+default-off wire shape and behavior are byte-identical to the unmarked
+behavior, and the switch applies only after a proxy restart (no hot reload).
+Downstream implication: the marked Markdown accumulates in the conversation
+history an application renders and later model turns may receive, and the
+coordinate-basis field documents that the proof coordinates are pre-format.
+
 ## 14. Bounded resources, cancellation and failure
 
 Each phase runs under its own finite, independent budget (validated versioned
@@ -1413,3 +1483,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | The second transparent-mode inbound route `POST /v1/chat/completions`, classified before the generic passthrough: the narrow request predicate (strict JSON object, boolean `stream`, structured `response_format` excluded, no other request-side rejection), the buffered JSON repair of exactly one completed assistant string choice (single choice with index absent or 0, assistant role, nonempty string content, `finish_reason` exactly `stop`, no `tool_calls` or legacy `function_call`, nonempty offset `annotations` declining repair) on the unchanged shared engine, reviewer slots and pinned Pandoc protection, the §5.4 chat streaming profile (strict single-`data:`-line frames, consistent chunk `id`, early reasoning-only projection of mixed frames with the non-replaying held residual, deferred content/stop/usage/`[DONE]`, exactly-once repair on stop + `[DONE]` + nonempty content via the lazy engine-start callback, details on the finish frame's chunk object, one-way raw passthrough for malformed or ineligible streams, and the verbatim unterminated tail that never dispatches the engine while nonempty), the §13 chat choice-level logprobs removal on every supported path, and the README and compact projections; the legacy strict mode stays Responses-only. |
 | Preserved | The Responses API behavior and its byte-identical wire; the shared exact original-span acceptance, review budgets, envelopes and failure semantics; all-true protection defaults; historical revision records 18.1–18.14, PLAN/CRITICAL, the pinned Pandoc 3.7.0.2 and every unrelated default. |
 | Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-listener JSON and SSE checks, the SSE lifecycle suite, the Responses transport regressions and one real local gateway-to-candidate-proxy-to-upstream request (read-only gateway checkout at the recorded revision, isolated throwaway PostgreSQL, controlled upstream) are actual and source-bound, recorded in the private workorder directory and the final report; final CI recorded independently. No future pass claim. |
+
+### 18.16 Current revision (2.14, 2026-12-22)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `25bab1fec935d8f87f2860add8fe356606135f53` |
+| Prior architecture | 2.13, SHA-256 `9729a7f5686e2e34bbb56c19ba10529ee9e7c42e79bb14ce0e1a834a578eeaed` |
+| Authority and class | Owner: approved delivered Markdown for marked spans (order 053-a; provenance H: owner approved opt-in inline Markdown in delivered text for stock Codex, A: protected exact-span repair, E: stock renderer behavior); D0 reversible opt-in output mode with a scoped reversible config toggle. |
+| Bounded change | One optional `[display]` table in the same immutable TOML snapshot (`mark_spans`, exact boolean, shipped `false`, absent table the same disabled default, strict validation consistent with the other tables) and the §13.2 opt-in delivered-answer display marking: standard Markdown emphasis inserted into the delivered assistant answer only after eligibility and repair have concluded, via the shared finalization of BOTH inbound routes (Responses and Chat) and BOTH transports (JSON and SSE) - italic for actual detector spans that were not accepted edits (kept, or selection-truncated and never reviewed), bold for accepted edit spans, bold italic on overlap; the spans are the detector's actual pre-selection observation (no extra detector or reviewer call) plus the accepted edit map mapped to delivered coordinates by the exact length changes; conservative skip rules (ambiguous delimiter insertion, unprovable delivered image, and abutting differently styled intervals both skipped with the exact boundary preserved) failing closed to the unmarked answer; the explicit `coordinate_basis: "pre_format_delivered"` field on marked responses only, with `repaired_*` staying the pre-format proof; the worst-case size re-check against the same 1,048,576-byte cap before delivery; a style-only change never counts as a linguistic edit (the actual-edit flag stays the pre-format comparison and the deltas carry the final text); the shipped `repair-proxy.toml` carries the disabled `[display]` table; operator docs (INSTALL, README) and the compact projection. |
+| Preserved | The unmarked wire and behavior byte-identical at the shipped default; detection, review, acceptance, selection, budgets, envelopes and failure semantics; the automatic details object on unmarked responses (byte-identical, no field added); the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.15, PLAN/CRITICAL and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-HTTP entry-point checks for Responses and Chat, JSON and SSE (config default, detection without review, accepted edit/overlap, Unicode, protected text, guard-skip fallback), a small local offline demonstration with the exact expected Markdown, and the transport regressions are actual and source-bound under the pinned Pandoc; final CI recorded independently. No future pass claim. |

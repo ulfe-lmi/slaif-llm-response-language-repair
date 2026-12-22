@@ -869,6 +869,78 @@ partial or truncated original or edit list.
   early reasoning) are unchanged and arrive first; the extension appears
   once, in the terminal `response.completed` event only.
 
+## Optional display marking of repaired spans
+
+The same selected TOML file may carry an optional `[display]` table with
+one key:
+
+```toml
+[display]
+mark_spans = false
+```
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `mark_spans` | exact boolean, shipped `false` | When `true`, the delivered assistant answer carries standard Markdown emphasis around the exact repair spans, so a stock Markdown renderer (for example the stock Codex client) shows the repair activity without any special terminal client. |
+
+An older file without the `[display]` table keeps the identical disabled
+behavior. Validation is strict like the other tables: only the `mark_spans`
+key is accepted, it must be an exact boolean, and an unknown key, a
+non-table section or a non-boolean value refuses startup with a fixed
+content-free reason (no value is echoed).
+
+**What is marked, and how.** When enabled, after the answer eligibility
+and the repair have concluded, the delivered answer may carry:
+
+- *italic* (`*`) around an actual detected span that was **not** an
+  accepted correction (the reviewer kept it, or selection never reviewed
+  it);
+- **bold** (`**`) around an accepted correction span;
+- ***bold italic*** (`***`) where a detection and an accepted correction
+  overlap the same interval.
+
+The spans are the detector's own observation from the normal detection
+pass plus the accepted edit records: no extra detector or reviewer call is
+made, and the unformatted repaired answer with its original-offset proof
+stays distinct from this display. Plain text, protected structures,
+existing Markdown meaning, graphemes and whitespace are preserved; the
+source Markdown is never re-rendered.
+
+**Conservative skips.** A span is left unmarked (skipped) - never a
+whole-answer failure - when inserting delimiters would be ambiguous: an
+immediately adjacent existing `*`, `_` or backtick delimiter, a
+delimiter/link/escape marker inside the span, whitespace at a span edge, a
+line break inside the span, or a span whose delivered position cannot be
+proved against an accepted edit. Two adjacent spans with different styles
+are both skipped, because their delimiter runs would concatenate into an
+unproved 4-5 delimiter run at the shared boundary. When nothing
+qualifies, the answer is delivered exactly unmarked.
+
+**Metadata.** The automatic `llm_language_repair` object is always the
+pre-format proof: `original_text` is the exact original, the `edits` are
+the accepted corrections, and the `repaired_*` coordinates refer to the
+exact pre-format delivered text (the unformatted repaired answer,
+reconstructable as `original_text` plus the `edits`) - not to the marked
+wire bytes. Marked responses add exactly one explicit field to that
+object, `coordinate_basis: "pre_format_delivered"`; unmarked responses
+keep the object byte-identical. If the extended object would exceed the
+same 1,048,576-byte serialized cap, the response fails closed to the
+exact unmarked answer with the unmodified object.
+
+**Not a linguistic edit.** Marking is style only: it never counts as an
+answer-text change for the proxy's own flags or accounting, and a
+marked-without-correction response reports no edit.
+
+**Conversation history.** The marked Markdown is part of the delivered
+assistant text: it accumulates in the conversation history your
+application renders, and later model turns that receive that history see
+the delimiters. The `coordinate_basis` field documents that the proof
+coordinates are pre-format.
+
+Operator rollback: set `mark_spans = false` (or remove the whole
+`[display]` table) and restart the proxy. There is no hot reload: the
+switch applies only after restart.
+
 ## Remote client (SSH tunnel)
 
 For a client on another host, use an authenticated SSH tunnel to this loopback

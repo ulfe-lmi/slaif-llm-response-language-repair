@@ -132,6 +132,7 @@ SHIPPED_PROMPT_NAME = "reviewer-prompt.txt"
 SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 
 REVIEW_SECTION = "review"
+DISPLAY_SECTION = "display"
 GAMS_SECTION = "gams"
 
 #: Sibling sections parsed by their own strict parsers (order 051-a):
@@ -151,6 +152,7 @@ FOREIGN_SECTIONS: frozenset[str] = frozenset(
     {
         "repair",
         "protection",
+        DISPLAY_SECTION,
         GAMS_SECTION,
         "coleslaw",
         GRAMMAR_SECTION,
@@ -563,8 +565,8 @@ def parse_review_policy_document(
             # section name is never echoed; only the allowed names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, coleslaw, grammar, foreign, repair"
-                " and protection tables are allowed",
+                "only the review, display, gams, coleslaw, grammar,"
+                " foreign, repair and protection tables are allowed",
             )
     review = document.get(REVIEW_SECTION)
     if review is None:
@@ -1302,3 +1304,71 @@ def validate_foreign_selection(
         (foreign.sl_aff_path, foreign.sl_dic_path),
     ):
         _validate_foreign_pair(aff, dic)
+
+#: Order 053-a, R1: the optional [display] table - the owner-approved
+#: opt-in Markdown marking of the delivered repair spans.
+DEFAULT_DISPLAY_MARK_SPANS = False
+DISPLAY_MARK_SPANS_FIELD = "mark_spans"
+
+
+@dataclass(frozen=True)
+class DisplayPolicy:
+    """Optional delivered-answer display selection (order 053-a).
+
+    ``mark_spans`` false (the shipped default and the default for older
+    TOMLs without the [display] table) keeps every wire byte identical
+    to the unmarked behavior.  True puts standard Markdown emphasis
+    directly in the delivered assistant answer (italic detection-only
+    spans, bold accepted edit spans, bold italic overlap) for stock
+    Markdown renderers; the unformatted repaired answer and its
+    original-offset proof stay distinct from the display, and a
+    style-only change never counts as a linguistic edit.
+    """
+
+    mark_spans: bool = DEFAULT_DISPLAY_MARK_SPANS
+
+
+def parse_display_policy_document(document: Any) -> DisplayPolicy:
+    """Strictly parse the optional ``[display]`` table (order 053-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    one documented key only: ``mark_spans`` is an exact bool.  Unknown
+    keys, a non-table section and a non-bool value refuse startup with
+    fixed content-free labels, never echoing a value.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    display = document.get(DISPLAY_SECTION)
+    if display is None:
+        return DisplayPolicy()
+    if not isinstance(display, dict):
+        raise _fail("wrong type", f"[{DISPLAY_SECTION}] must be a table")
+    for key in display:
+        if key != DISPLAY_MARK_SPANS_FIELD:
+            # Fixed content-free detail: the unknown key name is never
+            # echoed; only the fixed [display] table name is.
+            raise _fail(
+                "unknown key",
+                f"[{DISPLAY_SECTION}] accepts only the mark_spans key",
+            )
+    mark_spans = DEFAULT_DISPLAY_MARK_SPANS
+    if DISPLAY_MARK_SPANS_FIELD in display:
+        mark_spans = _validate_bool(
+            DISPLAY_SECTION, DISPLAY_MARK_SPANS_FIELD, display[DISPLAY_MARK_SPANS_FIELD]
+        )
+    return DisplayPolicy(mark_spans=mark_spans)
+
+
+def load_display_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> DisplayPolicy:
+    """Load the optional display selection from the SAME selected
+    file snapshot (order 053-a, R1): ``document`` is the SAME already
+    decoded TOML table the other strict parsers consumed at startup
+    (order 048-a, R1); when omitted the selected file is decoded with
+    the identical discovery."""
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_display_policy_document(document)

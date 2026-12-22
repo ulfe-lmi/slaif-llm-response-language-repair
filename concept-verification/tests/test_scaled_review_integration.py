@@ -576,6 +576,11 @@ class _DynamicReviewer:
     usage for ``i`` (or omits it for the unknown-usage matrix).  Each
     call's arrival is signalled through its own Event (no fixed settle
     sleeps anywhere in this module).
+
+    ``keep`` (order 053-a) flips every echoed proposal to keep-true
+    (reject the replacement, deliver the original) when set: the
+    detection-without-review marking fixtures need reviewed-but-
+    unedited spans.  The default False is the historical behavior.
     """
 
     def __init__(self) -> None:
@@ -583,6 +588,7 @@ class _DynamicReviewer:
         self.call_events: list[threading.Event] = []
         self.usage: list[dict[str, int] | None] = []
         self.replacement: str = _REPLACEMENT
+        self.keep: bool = False
         # Optional exact target-text -> replacement override for
         # fixtures whose sites need distinct accepted replacements
         # (the cross-batch interaction case).
@@ -700,7 +706,7 @@ class _DynamicReviewer:
             "proposals": [
                 {
                     "id": target["id"],
-                    "keep": False,
+                    "keep": self.keep,
                     "replacement": self.target_replacements.get(
                         str(target["target"]), self.replacement
                     ),
@@ -810,6 +816,7 @@ class _Harness:
         hold_main_before_headers: bool = False,
         corpus_factory: Callable[[Path], Path] | None = None,
         policy: object | None = None,
+        display_mark_spans: bool | None = None,
     ) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.db = (corpus_factory or _build_corpus)(Path(self.temp.name))
@@ -852,6 +859,11 @@ class _Harness:
         engine_kwargs: dict[str, object] = {"pandoc": _real_spec()}
         if policy is not None:
             engine_kwargs["policy"] = policy
+        # Order 053-a: the [display] switch is OMITTED when not
+        # supplied (the engine keeps its own default off on any
+        # epoch); True selects the opt-in Markdown marking.
+        if display_mark_spans is not None:
+            engine_kwargs["display_mark_spans"] = display_mark_spans
         engine = proxy.RepairEngine(self.db, reviewer, **engine_kwargs)
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),

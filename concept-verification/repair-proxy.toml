@@ -22,7 +22,11 @@
 # default); the optional [grammar] table selects the demonstrated
 # six-construction grammar route and the optional [foreign] table
 # selects the spelling gate plus Hunspell/Apertium foreign-word route
-# (both disabled by default, both GaMS/opt-in only).
+# (both disabled by default, both GaMS/opt-in only). The optional
+# [display] table selects the opt-in Markdown marking of the delivered
+# repair spans inside the delivered assistant answer (disabled by
+# default; the unformatted repaired answer and its original-offset
+# proof stay distinct from the display).
 #
 # Every numeric field must be finite and strictly positive. Integer fields
 # must be exact integers (a boolean is rejected). timeout_seconds is a
@@ -337,3 +341,24 @@ sl_aff_path = ""
 sl_dic_path = ""
 apertium_bin_dir = ""
 apertium_data_dir = ""
+
+# Optional delivered-answer display selection (order 053-a): when
+# mark_spans is true, the delivered assistant answer carries standard
+# Markdown emphasis around the exact repair spans - italic for
+# detection-only spans, bold for accepted edit spans, bold italic
+# where the two overlap - so a stock Markdown renderer (e.g. the
+# stock Codex client) shows the repair activity.  Disabled by
+# default; the table may be absent entirely in older files (identical
+# wire).  The unformatted repaired answer and its original-offset
+# proof stay distinct: marked responses additionally carry the
+# explicit coordinate_basis metadata field stating that the repaired_*
+# coordinates refer to the exact pre-format delivered text (the
+# unformatted repaired answer).  A style-only change never counts as
+# a linguistic edit; ambiguous delimiter insertion skips the span or
+# fails closed to the unmarked answer.
+#
+# Strict: only the mark_spans key is accepted and it must be an exact
+# boolean; unknown keys, a non-table section or a non-boolean value
+# refuse startup (no value echoed).
+[display]
+mark_spans = false

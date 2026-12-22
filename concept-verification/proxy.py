@@ -29,6 +29,7 @@ import client_transport
 import composed_validation
 import delivery_transport
 import header_transport
+import markdown_marking
 import passthrough
 import repair_details
 import request_admission
@@ -101,6 +102,7 @@ from review_policy import (
     load_gams_policy,
     load_review_policy,
     parse_coleslaw_policy_document,
+    parse_display_policy_document,
     parse_foreign_policy_document,
     parse_grammar_policy_document,
     parse_review_policy_document,
@@ -299,6 +301,8 @@ def transform_sse_blocks(
     repair: Callable[[str], str],
     details: Callable[[str, str, int | None, int | None], dict[str, object]]
     | None = None,
+    display: Callable[[str, dict[str, object]], tuple[str, dict[str, object]]]
+    | None = None,
 ) -> tuple[list[str], bool]:
     """Repair one unambiguously identified assistant text answer only.
 
@@ -344,6 +348,16 @@ def transform_sse_blocks(
     diverge and the early-reasoning streaming prefix can validate the
     blocks it already sent against this exact per-block output
     (order 038-a R1).
+
+    ``display`` (order 053-a, R3) is the optional shared finalization
+    hook (None unless the [display] switch is on): after eligibility
+    and repair have concluded it may insert the documented emphasis
+    delimiters into the exact pre-format delivered text and add the
+    explicit coordinate-basis field to the details object attached to
+    the terminal completed event.  The returned actual-edit flag is
+    ALWAYS the pre-format comparison - a style-only change never
+    counts as a linguistic edit - while the rendered deltas carry the
+    FINAL delivered text so the stream reconstructs it exactly.
     """
     blocks = _split_sse(raw)
     parsed: list[dict[str, object] | None] = [_event(block) for block, _ in blocks]
@@ -738,6 +752,10 @@ def transform_sse_blocks(
         return _bypass_parts(), False
 
     new_text = repair(original_text)
+    # Order 053-a, R3: the presentation flag is the PRE-FORMAT
+    # actual-edit comparison, captured before the optional display
+    # finalization may change the delivered bytes.
+    linguistic = new_text != original_text
     if details is not None:
         # Order 041-a, R5: the extension exists only in the actual
         # terminal completion, once: the response object of the
@@ -747,20 +765,20 @@ def transform_sse_blocks(
         # request-local final outcome exactly once, with or without
         # an accepted edit (no correction means exact original_text
         # plus empty edits, never a missing object).
+        details_obj = details(
+            original_text, new_text, output_pos, content_pos
+        )
+        if display is not None:
+            new_text, details_obj = display(new_text, details_obj)
         unit_event = parsed[unit_index]
         if type(unit_event) is dict:
             completed_response = unit_event.get("response")
             if type(completed_response) is dict:
-                repair_details.attach(
-                    completed_response,
-                    details(
-                        original_text, new_text, output_pos, content_pos
-                    ),
-                )
+                repair_details.attach(completed_response, details_obj)
         # A non-dict completed response is unreachable (units are only
         # collected from validated completed envelopes); the handler
         # drains the unconsumed outcome on every path.
-    if new_text == original_text and details is None:
+    if not linguistic and details is None:
         # No accepted text edit: the raw bytes are returned unchanged.
         return _bypass_parts(), False
 
@@ -801,6 +819,10 @@ def transform_sse_blocks(
             # is not duplicated.  Only the explicitly validated confirmed id
             # is ever mutated; only genuine string payloads are touched and
             # empty text events stay untouched.
+            # The comparison is against the FINAL delivered text: a
+            # style-only display change (order 053-a) still changes the
+            # delivered bytes and the deltas must reconstruct the
+            # FINAL delivered answer.
             delta = value.get("delta")
             if type(delta) is str and delta:
                 value["delta"] = new_text if not delta_done else ""
@@ -814,7 +836,10 @@ def transform_sse_blocks(
     # changes wire bytes but is NOT an answer-text change; handler,
     # cache-validator and Content-Length decisions key off the actual
     # transformed bytes, not this flag.
-    return output, new_text != original_text
+    # Order 053-a, R3: the flag stays the PRE-FORMAT comparison (the
+    # captured ``linguistic``); a style-only marking never reports an
+    # answer-text change.
+    return output, linguistic
 
 
 def transform_sse(
@@ -822,12 +847,14 @@ def transform_sse(
     repair: Callable[[str], str],
     details: Callable[[str, str, int | None, int | None], dict[str, object]]
     | None = None,
+    display: Callable[[str, dict[str, object]], tuple[str, dict[str, object]]]
+    | None = None,
 ) -> tuple[bytes, bool]:
     """Public whole-body SSE transform: per-block output, joined and
     UTF-8 encoded (byte-identical to the historical implementation
     when the optional details hook is absent).
     """
-    parts, repaired = transform_sse_blocks(raw, repair, details)
+    parts, repaired = transform_sse_blocks(raw, repair, details, display)
     return "".join(parts).encode("utf-8"), repaired
 
 
@@ -949,6 +976,8 @@ def transform_json(
     repair: Callable[[str], str],
     details: Callable[[str, str, int | None, int | None], dict[str, object]]
     | None = None,
+    display: Callable[[str, dict[str, object]], tuple[str, dict[str, object]]]
+    | None = None,
 ) -> tuple[bytes, bool]:
     """Repair one completed JSON text answer with the same eligibility.
 
@@ -964,6 +993,14 @@ def transform_json(
     retaining its original status/finish/error semantics.  Only the exact
     validated answer part is mutated for text; unrelated values, IDs,
     usage, citations and protected reasoning are preserved.
+
+    ``display`` (order 053-a, R3) is the optional shared finalization
+    hook (None unless the [display] switch is on): after eligibility
+    and repair have concluded it may insert the documented emphasis
+    delimiters into the exact pre-format delivered text and add the
+    explicit coordinate-basis field to the details object.  The
+    returned actual-edit flag is ALWAYS the pre-format comparison -
+    a style-only change never counts as a linguistic edit.
     """
     envelope = _strict_json_body(raw)
     # Order 035-c: always remove defined logprobs before eligibility/repair.
@@ -978,6 +1015,10 @@ def transform_json(
         return raw, False
     original_text, part = found
     new_text = repair(original_text)
+    # Order 053-a, R3: the presentation flag is the PRE-FORMAT
+    # actual-edit comparison, captured before the optional display
+    # finalization may change the delivered bytes.
+    edited = new_text != original_text
     if details is not None:
         # Order 041-a, R2: the actual answer part is located by proven
         # object identity inside the validated envelope - a reasoning
@@ -1000,12 +1041,14 @@ def transform_json(
                     if candidate is part:
                         output_index = output_pos
                         content_index = content_pos
-        part["text"] = new_text
-        repair_details.attach(
-            envelope,
-            details(original_text, new_text, output_index, content_index),
+        details_obj = details(
+            original_text, new_text, output_index, content_index
         )
-        return _safe_json_dumps(envelope), new_text != original_text
+        if display is not None:
+            new_text, details_obj = display(new_text, details_obj)
+        part["text"] = new_text
+        repair_details.attach(envelope, details_obj)
+        return _safe_json_dumps(envelope), edited
     if new_text == original_text:
         if metadata_removed:
             return (
@@ -1016,7 +1059,7 @@ def transform_json(
     part["text"] = new_text
     return (
         _safe_json_dumps(envelope),
-        True,
+        edited,
     )
 
 
@@ -1146,6 +1189,22 @@ class RepairEngine:
     # None keeps the detection phase byte-identical.  Operational tool
     # failure is the same fail-closed evidence boundary.
     foreign: object | None = None
+    # Opt-in delivered-answer Markdown marking (order 053-a, R1): the
+    # [display] mark_spans switch the normal entry point loaded from
+    # the SAME decoded config document; False (the shipped default
+    # and the default for older TOMLs) keeps every wire byte
+    # identical to the unmarked behavior.  A style-only change never
+    # counts as a linguistic edit: the presentation flag always stays
+    # the pre-format actual-edit comparison.
+    display_mark_spans: bool = False
+    # The ACTUAL pre-selection detector spans of THIS request (order
+    # 053-a, R1): the complete (original start, original end)
+    # observation the detector recorded before selection truncated
+    # them, set on the successful detection return and drained
+    # exactly once by the presentation hook (or the abort reset).
+    # None until detect() runs and after the drain, so no span is
+    # retained across requests.
+    _detection_spans: tuple[tuple[int, int], ...] | None = None
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1157,6 +1216,7 @@ class RepairEngine:
         self._scope = scope
         self._usage_observed = False
         self._repair_outcome = None
+        self._detection_spans = None
 
     def _raise_if_cancelled(self) -> None:
         # Phase-boundary check (order 030-a, requirement 4): a no-op
@@ -1229,6 +1289,7 @@ class RepairEngine:
             usage = "unknown"
         self.take_details()
         self._repair_outcome = None
+        self._detection_spans = None
         self._review_usage = None
         self._scope = None
         if self._usage_observed:
@@ -1272,6 +1333,17 @@ class RepairEngine:
         outcome = self._repair_outcome
         self._repair_outcome = None
         return outcome
+
+    def take_detection_spans(self) -> tuple[tuple[int, int], ...] | None:
+        """Drain THIS request's actual pre-selection detector spans
+        (order 053-a, R1): the complete (original start, original
+        end) observation recorded by the successful detection call,
+        or None when detection never ran or already drained.  The
+        drain clears the request-local slot so no span is retained
+        across requests; the marking never runs without it."""
+        spans = self._detection_spans
+        self._detection_spans = None
+        return spans
 
     def take_repair_details(
         self,
@@ -1558,6 +1630,12 @@ class RepairEngine:
                 detect_kwargs: dict[str, object] = {}
                 if self.coleslaw is not None:
                     detect_kwargs["coleslaw"] = self.coleslaw
+                # Order 053-a, R1: the optional out-list receives the
+                # ACTUAL detector spans before selection truncates
+                # them (observation only; the default call shape is
+                # otherwise unchanged).
+                _selection_pool: list = []
+                detect_kwargs["selection_pool"] = _selection_pool
                 # Order 051-a, R2: the opt-in demonstrated domain routes
                 # (grammar constructions, foreign-word route) run over
                 # the SAME immutable original and protection proof and
@@ -1598,6 +1676,9 @@ class RepairEngine:
                     maximum=self.policy.selection_maximum(len(text)),
                     policy=self.protection,
                     **detect_kwargs,
+                )
+                self._detection_spans = tuple(
+                    (candidate.start, candidate.end) for candidate in _selection_pool
                 )
             except RuntimeCorpusError as exc:
                 # Detection queried the index: same early boundary - exact
@@ -2612,6 +2693,64 @@ def _drain_repair_outcome(engine: object) -> None:
     drain = getattr(engine, "take_repair_outcome", None)
     if callable(drain):
         drain()
+    # Order 053-a, R1: the actual pre-selection detector spans are the
+    # same request-local observation - drained on the same boundaries
+    # (a no-op when the presentation hook already drained them).
+    drain_spans = getattr(engine, "take_detection_spans", None)
+    if callable(drain_spans):
+        drain_spans()
+
+
+def _display_hook_for(
+    engine: object,
+) -> Callable[[str, dict[str, object]], tuple[str, dict[str, object]]] | None:
+    # Opt-in delivered-answer Markdown marking (order 053-a, R3): the
+    # shared finalization hook for BOTH inbound routes and JSON/SSE,
+    # built per request exactly like the details hook.  None when the
+    # engine implements no span ledger (a legacy engine keeps its
+    # exact wire) or when the [display] switch is off; the transform
+    # wiring is byte-identical in both cases.  The hook runs ONLY
+    # after eligibility and repair have concluded, on the exact
+    # pre-format delivered text with the complete built details
+    # object: it styles qualifying proven spans (italic
+    # detection-only, bold accepted edit, bold italic overlap), adds
+    # the explicit coordinate-basis field ONLY to marked responses
+    # and re-checks the bounded worst-case serialized size before
+    # delivering - any unprovable boundary, incomplete ledger,
+    # non-complete status or cap overflow skips the span or fails
+    # closed to the exact unmarked answer with the unmodified
+    # object.  It never re-renders source Markdown and a style-only
+    # change never counts as a linguistic edit (the caller keeps the
+    # pre-format actual-edit flag).
+    if not getattr(engine, "display_mark_spans", False):
+        return None
+    take_spans = getattr(engine, "take_detection_spans", None)
+    if not callable(take_spans):
+        return None
+
+    def display(
+        new_text: str, details_obj: dict[str, object]
+    ) -> tuple[str, dict[str, object]]:
+        spans = take_spans()
+        if not spans or details_obj.get("status") != repair_details.STATUS_COMPLETE:
+            return new_text, details_obj
+        marked = markdown_marking.mark(
+            new_text, spans, details_obj.get("edits")
+        )
+        if marked is None or marked == new_text:
+            return new_text, details_obj
+        extended = markdown_marking.with_coordinate_basis(details_obj, True)
+        if (
+            repair_details.worst_case_bytes(extended)
+            > repair_details.MAX_DETAILS_BYTES
+        ):
+            # Bounded metadata proof cannot accompany the answer:
+            # fail closed to the exact unmarked answer.
+            return new_text, details_obj
+        return marked, extended
+
+    return display
+
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -2863,13 +3002,22 @@ class _Handler(BaseHTTPRequestHandler):
                         )
                         return
                     details_hook = _details_hook_for(owner.engine)
+                    # Order 053-a, R3: the shared display finalization
+                    # hook (None unless the [display] switch is on).
+                    display_hook = _display_hook_for(owner.engine)
                     if contract.stream:
                         repaired, _ = transform_sse(
-                            forwarded.body, owner.engine.repair, details_hook
+                            forwarded.body,
+                            owner.engine.repair,
+                            details_hook,
+                            display_hook,
                         )
                     else:
                         repaired, _ = transform_json(
-                            forwarded.body, owner.engine.repair, details_hook
+                            forwarded.body,
+                            owner.engine.repair,
+                            details_hook,
+                            display_hook,
                         )
                     # Drain the request-local final outcome (already
                     # consumed by the automatic hook) so no
@@ -3084,13 +3232,16 @@ class _PassthroughHandler(_Handler):
             return raw
         owner.engine.begin_request(scope)
         details_hook = _details_hook_for(owner.engine)
+        # Order 053-a, R3: the shared display finalization hook (None
+        # unless the [display] switch is on).
+        display_hook = _display_hook_for(owner.engine)
         if media_type == "application/json":
             repaired, _changed = transform_json(
-                raw, owner.engine.repair, details_hook
+                raw, owner.engine.repair, details_hook, display_hook
             )
         else:
             repaired, _changed = transform_sse(
-                raw, owner.engine.repair, details_hook
+                raw, owner.engine.repair, details_hook, display_hook
             )
         # Drain the request-local final outcome (already consumed by
         # the automatic hook) before the shared trace/usage drains;
@@ -3128,8 +3279,11 @@ class _PassthroughHandler(_Handler):
             return chat_completion.normalize_chat_json_body(raw)
         owner.engine.begin_request(scope)
         details_hook = _details_hook_for(owner.engine)
+        # Order 053-a, R3: the shared display finalization hook (None
+        # unless the [display] switch is on).
+        display_hook = _display_hook_for(owner.engine)
         repaired, _changed = chat_completion.transform_chat_json(
-            raw, owner.engine.repair, details_hook
+            raw, owner.engine.repair, details_hook, display_hook
         )
         _drain_repair_outcome(owner.engine)
         details = owner.engine.take_details()
@@ -3478,11 +3632,16 @@ class _PassthroughHandler(_Handler):
                         if _sse_completed_ok(prefix):
                             owner.engine.begin_request(scope)
                             details_hook = _details_hook_for(owner.engine)
+                            # Order 053-a, R3: the shared display
+                            # finalization hook (None unless the
+                            # [display] switch is on).
+                            display_hook = _display_hook_for(owner.engine)
                             try:
                                 blocks_out, _changed = transform_sse_blocks(
                                     prefix,
                                     owner.engine.repair,
                                     details_hook,
+                                    display_hook,
                                 )
                                 # Ordinal validation: the sent prefix
                                 # must equal the transform's own
@@ -3631,6 +3790,11 @@ class _PassthroughHandler(_Handler):
                                 tail, _edited = chat_state.finish(
                                     _local_repair,
                                     _details_hook_for(owner.engine),
+                                    # Order 053-a, R3: the shared
+                                    # display finalization hook (None
+                                    # unless the [display] switch is
+                                    # on).
+                                    _display_hook_for(owner.engine),
                                 )
                             except (
                                 ProxyError,
@@ -4654,6 +4818,12 @@ def main() -> int:
         foreign = parse_foreign_policy_document(document=config_document)
         if foreign.enabled:
             validate_foreign_selection(foreign, gams, coleslaw)
+        # Optional delivered-answer display selection (order 053-a,
+        # R1): parsed from the SAME decoded startup snapshot as the
+        # other policies; disabled by default (older files without
+        # the [display] table keep the exact unmarked wire), strict
+        # validation EQUALLY before any bind.
+        display = parse_display_policy_document(document=config_document)
     except ReviewPolicyError as exc:
         raise SystemExit(str(exc)) from None
     # The optional index is opened ONCE and schema-validated before
@@ -4839,6 +5009,7 @@ def main() -> int:
             coleslaw=coleslaw_index,
             grammar=coleslaw_index if grammar.enabled else None,
             foreign=foreign_route,
+            display_mark_spans=display.mark_spans,
         ),
         header_timeout=float(
             os.environ.get(
