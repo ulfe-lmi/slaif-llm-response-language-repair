@@ -290,6 +290,8 @@ def transform_chat_json(
     repair: Callable[[str], str],
     details: Callable[[str, str, int | None, int | None], dict[str, object]]
     | None = None,
+    display: Callable[[str, dict[str, object]], tuple[str, dict[str, object]]]
+    | None = None,
 ) -> tuple[bytes, bool]:
     """Repair one completed JSON chat answer (order 052-a, R1).
 
@@ -309,7 +311,14 @@ def transform_chat_json(
     details hook (when given) is consumed exactly once - with or
     without an accepted edit - and the extension is attached at the
     JSON root with the reserved-root collision rule.  The returned
-    flag reports the ACTUAL text edit only.
+    flag reports the ACTUAL text edit only.  ``display`` (order 053-a,
+    R3) is the optional shared finalization hook (None unless the
+    [display] switch is on): after eligibility and repair have
+    concluded it may insert the documented emphasis delimiters into
+    the exact pre-format delivered text and add the explicit
+    coordinate-basis field to the details object; the returned flag
+    stays the pre-format actual-edit comparison - a style-only
+    change never counts as a linguistic edit.
     """
     try:
         envelope = _strict_chat_json_object(raw.decode("utf-8"))
@@ -325,22 +334,27 @@ def transform_chat_json(
         return raw, False
     choice_index, original_text, message = found
     new_text = repair(original_text)
+    # Order 053-a, R3: the presentation flag is the PRE-FORMAT
+    # actual-edit comparison, captured before the optional display
+    # finalization may change the delivered bytes.
+    edited = new_text != original_text
     if details is not None:
         # The eligible choice is the single part: the actual choice
         # index, and the chat wire has exactly one logical content
         # part per choice, so content_index is 0 (the shared
         # build_complete proof requires both to be nonnegative ints).
-        repair_details.attach(
-            envelope, details(original_text, new_text, choice_index, 0)
-        )
+        details_obj = details(original_text, new_text, choice_index, 0)
+        if display is not None:
+            new_text, details_obj = display(new_text, details_obj)
+        repair_details.attach(envelope, details_obj)
         message["content"] = new_text
-        return _safe_dumps(envelope), new_text != original_text
+        return _safe_dumps(envelope), edited
     if new_text == original_text:
         if metadata_removed:
             return _safe_dumps(envelope), False
         return raw, False
     message["content"] = new_text
-    return _safe_dumps(envelope), True
+    return _safe_dumps(envelope), edited
 
 
 def normalize_chat_json_body(raw: bytes) -> bytes:

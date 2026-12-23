@@ -883,9 +883,10 @@ class ProtectionPolicyWiringTests(unittest.TestCase):
             ctx.exception.detail,
             # Order 050-a: the optional [coleslaw] sibling (parsed by its
             # own loader) joins the documented allowed section names;
-            # order 051-a adds the [grammar] and [foreign] siblings.
-            "only the review, gams, coleslaw, grammar, foreign, repair and"
-            " protection tables are allowed",
+            # order 051-a adds the [grammar] and [foreign] siblings,
+            # order 053-a adds the [display] sibling.
+            "only the review, display, gams, coleslaw, grammar, foreign,"
+            " repair and protection tables are allowed",
         )
         self.assertNotIn("attacker-section", str(ctx.exception))
 

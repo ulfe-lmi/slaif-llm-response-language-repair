@@ -57,6 +57,9 @@ import repair_details
 
 RepairFn = Callable[[str], str]
 DetailsHook = Callable[[str, str, int | None, int | None], dict[str, object]]
+DisplayHook = Callable[
+    [str, dict[str, object]], tuple[str, dict[str, object]]
+]
 
 _CHUNK_OBJECT = "chat.completion.chunk"
 _CONTENT_KEY = "content"
@@ -153,7 +156,12 @@ class ChatSSEState:
         assert chunk is not None
         return self._classify(frame, chunk, removed)
 
-    def finish(self, repair: RepairFn, details: DetailsHook | None) -> tuple[bytes, bool]:
+    def finish(
+        self,
+        repair: RepairFn,
+        details: DetailsHook | None,
+        display: DisplayHook | None = None,
+    ) -> tuple[bytes, bool]:
         """Completion/repair proof at the end of the upstream body.
 
         Returns (tail bytes, edited) where the flag reports the actual
@@ -163,6 +171,17 @@ class ChatSSEState:
         cancellation before this call so the shared engine cannot run
         in a cancelled scope.  Late ineligibility flushes every
         still-unsent original answer field with zero review.
+
+        ``display`` (order 053-a, R3) is the optional shared
+        finalization hook (None unless the [display] switch is on):
+        after eligibility and repair have concluded it may insert the
+        documented emphasis delimiters into the exact pre-format
+        delivered text and add the explicit coordinate-basis field to
+        the details object attached to the finish record.  The
+        returned flag stays the pre-format actual-edit comparison -
+        a style-only change never counts as a linguistic edit - while
+        the content delta carries the FINAL delivered text so the
+        stream reconstructs it exactly.
         """
         if self._state == _TERMINAL:
             return b"", False
@@ -179,6 +198,21 @@ class ChatSSEState:
             return tail, False
         original = "".join(self._content)
         new = repair(original)
+        # Order 053-a, R3: the presentation flag is the PRE-FORMAT
+        # actual-edit comparison, captured before the optional
+        # display finalization may change the delivered bytes.
+        linguistic = new != original
+        details_obj: dict[str, object] | None = None
+        if details is not None:
+            # Consumed exactly once, with the PRE-FORMAT repaired
+            # text (the outcome identity proof runs before the
+            # display may restyle that same text).
+            details_obj = details(original, new, 0, 0)
+        if display is not None and details_obj is not None:
+            # The bounded proof object must exist first: without the
+            # complete details object the answer stays unmarked
+            # (the metadata proof must accompany the answer).
+            new, details_obj = display(new, details_obj)
         edited = new != original
         tail = bytearray()
         first_content = True
@@ -201,12 +235,12 @@ class ChatSSEState:
                 render_chunk = {**chunk, "choices": [choice]}
             elif hf.logprobs_removed or hf.split:
                 render_chunk = chunk
-            if hf.finish and details is not None:
+            if hf.finish and details_obj is not None:
                 # The actual choice index, and the chat wire's single
                 # logical text content index zero (not an SSE frame
                 # ordinal); consumed exactly once, edit or not.
                 base = {**render_chunk} if render_chunk is not None else {**chunk}
-                repair_details.attach(base, details(original, new, 0, 0))
+                repair_details.attach(base, details_obj)
                 render_chunk = base
             if render_chunk is None:
                 tail += hf.raw
@@ -214,7 +248,7 @@ class ChatSSEState:
                 tail += _render(render_chunk)
         self._state = _TERMINAL
         self._held.clear()
-        return bytes(tail), edited
+        return bytes(tail), linguistic
 
     def drain(self) -> bytes:
         """No-repair drain for the capture-cap fallback: flush every

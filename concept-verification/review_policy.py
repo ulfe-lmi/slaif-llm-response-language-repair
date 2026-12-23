@@ -132,6 +132,7 @@ SHIPPED_PROMPT_NAME = "reviewer-prompt.txt"
 SHIPPED_PROMPT_PATH = Path(__file__).resolve().parent / SHIPPED_PROMPT_NAME
 
 REVIEW_SECTION = "review"
+DISPLAY_SECTION = "display"
 GAMS_SECTION = "gams"
 
 #: Sibling sections parsed by their own strict parsers (order 051-a):
@@ -151,6 +152,7 @@ FOREIGN_SECTIONS: frozenset[str] = frozenset(
     {
         "repair",
         "protection",
+        DISPLAY_SECTION,
         GAMS_SECTION,
         "coleslaw",
         GRAMMAR_SECTION,
@@ -563,8 +565,8 @@ def parse_review_policy_document(
             # section name is never echoed; only the allowed names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, coleslaw, grammar, foreign, repair"
-                " and protection tables are allowed",
+                "only the review, display, gams, coleslaw, grammar,"
+                " foreign, repair and protection tables are allowed",
             )
     review = document.get(REVIEW_SECTION)
     if review is None:
@@ -1302,3 +1304,144 @@ def validate_foreign_selection(
         (foreign.sl_aff_path, foreign.sl_dic_path),
     ):
         _validate_foreign_pair(aff, dic)
+
+
+#: Order 053-a, R1: the optional [display] table - the owner-approved
+#: opt-in Markdown marking of the delivered repair spans.  Order
+#: 053-b adds the request-scoped runtime trigger keys to the same
+#: table.
+DEFAULT_DISPLAY_MARK_SPANS = False
+DISPLAY_MARK_SPANS_FIELD = "mark_spans"
+DEFAULT_DISPLAY_ALLOW_MARKDOWN_RUNTIME = False
+DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD = "allow_markdown_runtime"
+DEFAULT_DISPLAY_RUNTIME_TOKEN = ""
+DISPLAY_RUNTIME_TOKEN_FIELD = "markdown_runtime_token"
+
+
+@dataclass(frozen=True)
+class DisplayPolicy:
+    """Optional delivered-answer display selection (order 053-a).
+
+    ``mark_spans`` false (the shipped default and the default for older
+    TOMLs without the [display] table) keeps every wire byte identical
+    to the unmarked behavior.  True puts standard Markdown emphasis
+    directly in the delivered assistant answer (italic detection-only
+    spans, bold accepted edit spans, bold italic overlap) for stock
+    Markdown renderers; the unformatted repaired answer and its
+    original-offset proof stay distinct from the display, and a
+    style-only change never counts as a linguistic edit.
+
+    Order 053-b: ``allow_markdown_runtime`` (exact bool, default
+    false) enables the request-scoped trigger; when enabled the exact
+    single-line ``markdown_runtime_token`` in the latest user text
+    message of one eligible request is stripped before upstream
+    forwarding and activates display for that request alone even with
+    ``mark_spans`` false.  Both keys may be omitted (older files stay
+    compatible and the trigger stays off).
+    """
+
+    mark_spans: bool = DEFAULT_DISPLAY_MARK_SPANS
+    allow_markdown_runtime: bool = DEFAULT_DISPLAY_ALLOW_MARKDOWN_RUNTIME
+    markdown_runtime_token: str = DEFAULT_DISPLAY_RUNTIME_TOKEN
+
+
+def _valid_runtime_token(value: object) -> bool:
+    """Order 053-b, R1: the runtime token is a nonempty single line
+    without surrounding whitespace, so one exact line can never be
+    ambiguous.  Content is never echoed by the validation."""
+    return (
+        type(value) is str
+        and value != ""
+        and "\n" not in value
+        and "\r" not in value
+        and value.strip() == value
+    )
+
+
+def parse_display_policy_document(document: Any) -> DisplayPolicy:
+    """Strictly parse the optional ``[display]`` table (order 053-a).
+
+    A missing section is the documented disabled default (older files
+    keep working unchanged).  A present section must be a table of the
+    documented keys only: ``mark_spans`` and ``allow_markdown_runtime``
+    are exact bools and ``markdown_runtime_token`` is a string that
+    must be a nonempty single line without surrounding whitespace
+    (order 053-b).  Unknown keys, a non-table section, wrong types, a
+    malformed token and an enabled trigger without a token refuse
+    startup with fixed content-free labels, never echoing a value.
+    """
+    if not isinstance(document, dict):
+        raise _fail("malformed document", "top level must be a table")
+    display = document.get(DISPLAY_SECTION)
+    if display is None:
+        return DisplayPolicy()
+    if not isinstance(display, dict):
+        raise _fail("wrong type", f"[{DISPLAY_SECTION}] must be a table")
+    for key in display:
+        if key not in (
+            DISPLAY_MARK_SPANS_FIELD,
+            DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD,
+            DISPLAY_RUNTIME_TOKEN_FIELD,
+        ):
+            # Fixed content-free detail: the unknown key name is never
+            # echoed; only the fixed [display] table name and the
+            # documented key set are.
+            raise _fail(
+                "unknown key",
+                f"[{DISPLAY_SECTION}] accepts only the documented display keys",
+            )
+    mark_spans = DEFAULT_DISPLAY_MARK_SPANS
+    if DISPLAY_MARK_SPANS_FIELD in display:
+        mark_spans = _validate_bool(
+            DISPLAY_SECTION, DISPLAY_MARK_SPANS_FIELD, display[DISPLAY_MARK_SPANS_FIELD]
+        )
+    allow_markdown_runtime = DEFAULT_DISPLAY_ALLOW_MARKDOWN_RUNTIME
+    if DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD in display:
+        allow_markdown_runtime = _validate_bool(
+            DISPLAY_SECTION,
+            DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD,
+            display[DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD],
+        )
+    runtime_token = DEFAULT_DISPLAY_RUNTIME_TOKEN
+    if DISPLAY_RUNTIME_TOKEN_FIELD in display:
+        raw_token = display[DISPLAY_RUNTIME_TOKEN_FIELD]
+        if type(raw_token) is not str or not _valid_runtime_token(raw_token):
+            # Fixed content-free labels: the token content is never
+            # echoed, only the fixed constraint is named.
+            if type(raw_token) is not str:
+                raise _fail(
+                    "wrong type",
+                    f"[{DISPLAY_SECTION}].{DISPLAY_RUNTIME_TOKEN_FIELD} must be a string",
+                )
+            raise _fail(
+                "invalid token",
+                f"[{DISPLAY_SECTION}].{DISPLAY_RUNTIME_TOKEN_FIELD} must be a "
+                "nonempty single line without surrounding whitespace",
+            )
+        runtime_token = raw_token
+    if allow_markdown_runtime and runtime_token == "":
+        raise _fail(
+            "missing token",
+            f"[{DISPLAY_SECTION}].{DISPLAY_ALLOW_MARKDOWN_RUNTIME_FIELD} "
+            "requires a nonempty "
+            f"[{DISPLAY_SECTION}].{DISPLAY_RUNTIME_TOKEN_FIELD}",
+        )
+    return DisplayPolicy(
+        mark_spans=mark_spans,
+        allow_markdown_runtime=allow_markdown_runtime,
+        markdown_runtime_token=runtime_token,
+    )
+
+
+def load_display_policy(
+    explicit_path: str | os.PathLike | None = None,
+    document: Any | None = None,
+) -> DisplayPolicy:
+    """Load the optional display selection from the SAME selected
+    file snapshot (order 053-a, R1): ``document`` is the SAME already
+    decoded TOML table the other strict parsers consumed at startup
+    (order 048-a, R1); when omitted the selected file is decoded with
+    the identical discovery."""
+    if document is None:
+        document = load_config_document(explicit_path)
+    return parse_display_policy_document(document)

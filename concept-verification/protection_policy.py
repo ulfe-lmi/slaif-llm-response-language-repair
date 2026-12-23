@@ -20,8 +20,9 @@ startup with a fixed content-free label, never echoing the value.
 ``[repair]`` and ``[protection]`` are sibling sections of the same
 document as ``[review]``; the review parser accepts (but does not read)
 these two sections and vice versa.  The optional ``[gams]`` section
-(order 049-a) and the optional ``[coleslaw]`` section (order 050-a)
-are accepted but never read here (their loaders own them).
+(order 049-a), the optional ``[display]`` section (order 053-a) and
+the optional ``[coleslaw]`` section (order 050-a) are accepted but
+never read here (their loaders own them).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from typing import Any
 
 from review_policy import (
     COLESLAW_SECTION,
+    DISPLAY_SECTION,
     FOREIGN_SECTION,
     GAMS_SECTION,
     GRAMMAR_SECTION,
@@ -44,13 +46,16 @@ REPAIR_ENABLED_KEY = "enabled"
 
 #: The only sections this document may contain (order 048-a, plus the
 #: optional [gams] sibling accepted but never read, order 049-a, and
-#: the optional [coleslaw] sibling accepted but never read, order
-#: 050-a): the review policy's own section, the gams and coleslaw
-#: policy sections plus the two sections owned here.
+#: the optional [display] sibling accepted but never read, order
+#: 053-a, and the optional [coleslaw] sibling accepted but never
+#: read, order 050-a): the review policy's own section, the gams,
+#: display and coleslaw policy sections plus the two sections owned
+#: here.
 ALLOWED_SECTIONS: frozenset[str] = frozenset(
     {
         "review",
         GAMS_SECTION,
+        DISPLAY_SECTION,
         COLESLAW_SECTION,
         GRAMMAR_SECTION,
         FOREIGN_SECTION,
@@ -177,8 +182,8 @@ def parse_protection_policy_document(document: Any) -> ProtectionPolicy:
             # name is never echoed; only the allowed section names are.
             raise _fail(
                 "unknown section",
-                "only the review, gams, coleslaw, grammar, foreign, repair"
-                " and protection tables are allowed",
+                "only the review, display, gams, coleslaw, grammar,"
+                " foreign, repair and protection tables are allowed",
             )
     values: dict[str, Any] = {}
     repair = document.get(REPAIR_SECTION)

@@ -16,14 +16,14 @@
    "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
   },
   "ARCHITECTURE-for-agents.md": {
-   "bytes": 20000,
+   "bytes": 19982,
    "class": "generated",
-   "sha256": "8fe9bcb66fddcb6bd52b00bb58f6c9e52adfa2e1e4ac6055dd5b72c805bb22e8"
+   "sha256": "f4a8708b369d353da36bff2d678f5645c6986a2aa1b149740d08067c86da6f52"
   },
   "ARCHITECTURE.md": {
-   "bytes": 123166,
+   "bytes": 135658,
    "class": "immutable",
-   "sha256": "9729a7f5686e2e34bbb56c19ba10529ee9e7c42e79bb14ce0e1a834a578eeaed"
+   "sha256": "c3b093b1affd64399fdc7343b8cff631f79cd0b512523c2f8043f84a49d2ac95"
   },
   "CRITICAL.md": {
    "bytes": 10684,
@@ -31,9 +31,9 @@
    "sha256": "a9ea5fa5db2affabf0f85710f41e37e73b108c0236a58b7efb9c17cb36a07e9e"
   },
   "INSTALL.md": {
-   "bytes": 52179,
+   "bytes": 58925,
    "class": "generated",
-   "sha256": "a70d474bcb6734c944a127d8990a74c592c53eb4bd38a89734fc6f889fe92c1b"
+   "sha256": "e597290553a90a1659399adebee715335ff9c030703a62ecc48e144a9b6ae8fc"
   },
   "LICENSE": {
    "bytes": 11357,
@@ -56,9 +56,9 @@
    "sha256": "fd49f411d3f49cfb132994ae6b4b3737a69b14407b673e8cd31b5f183417d60b"
   },
   "README.md": {
-   "bytes": 8370,
+   "bytes": 9189,
    "class": "generated",
-   "sha256": "076c256582024a21c46e5111cfe0abdfd49b8465f8f507781b748c8dec6738d6"
+   "sha256": "159c4f8c5b5e8c7d49a67f4f80fc6dfc16428b745866f7bd46b88451c9416204"
   },
   "SECURITY.md": {
    "bytes": 2266,
@@ -200,7 +200,7 @@
    "class": "immutable",
    "sha256": "68f9610d1cea9ce8a4acbb3d5eea5133439624aa2fa85bfe03470b015b6732a5"
   },
-  "docs/bootstrap/sources/product/ChatGPT-\u0160tevilo slovenskih besed-20260906-1413.md": {
+  "docs/bootstrap/sources/product/ChatGPT-Število slovenskih besed-20260906-1413.md": {
    "bytes": 30393,
    "class": "immutable",
    "sha256": "9b51c3e19db3769344fb91238a411b71f1e287dc06327df1e065c6085baf7c2a"
@@ -426,14 +426,14 @@
    "sha256": "0a0ebb38c04b03d56344e78cb5926ebb0b2bcffce55ef4b8fa2d4a4ee955aa4c"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 83899,
+   "bytes": 86676,
    "class": "generated",
-   "sha256": "920c9377d88c3c6203a6acd8dfe2ef3375b7abc6e2b33d6121621b2059d7a9b6"
+   "sha256": "e74d31e1ee934a94a30d1e20eb339836735eb8b280a6792498d7aca99ef694bf"
   },
   "oap/governance/MANIFEST.json": {
-   "bytes": 90334,
+   "bytes": 105634,
    "class": "generated",
-   "sha256": "6ed0e971d1d106e2931cdac4ad92a671bd05f0609bbf49a6bf731659fee3348c"
+   "sha256": "2c23b4e34f9185f5933409c329d18e1ed5dd88b7e928b3c7eded4f537de4bd5b"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,

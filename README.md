@@ -112,6 +112,17 @@ model.
   setting or opt-in; the legacy `X-LLM-Language-Repair-Details` header is
   ignored and never forwarded upstream. See
   [INSTALL.md — Original answer and applied-edit details](INSTALL.md#original-answer-and-applied-edit-details).
+- **Optional display marking** — `mark_spans = true` under the optional
+  `[display]` table puts standard Markdown emphasis directly in the
+  delivered assistant answer (italic for detected spans without an accepted
+  correction, bold for accepted corrections, bold italic on overlap) so a
+  stock Markdown renderer shows the repair activity; off by default, never a
+  linguistic edit, and marked responses carry the explicit
+  `coordinate_basis: "pre_format_delivered"` metadata. A separate
+  `allow_markdown_runtime` switch (default off) lets one exact single-line
+  token in the latest user message of a request strip itself before
+  forwarding and enable the display for that request alone. See
+  [INSTALL.md — Optional display marking of repaired spans](INSTALL.md#optional-display-marking-of-repaired-spans).
 - **Fail-closed** — a missing or incompatible index, or a technical failure
   of the optional repair after safe completion, returns the completed original;
   truncated transport remains a transport failure. Ineligible or error
