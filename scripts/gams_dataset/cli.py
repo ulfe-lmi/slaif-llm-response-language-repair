@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -152,6 +153,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Owner-only creation regardless of the inherited umask: the
+    # durable ledgers, archives and state must never be group/world
+    # readable (an earlier standard CLI ramp inherited umask 002 and
+    # left 0664 files behind the owner-only 0700 roots).
+    os.umask(0o077)
     parser = argparse.ArgumentParser(prog="gams_dataset")
     sub = parser.add_subparsers(dest="command", required=True)
 

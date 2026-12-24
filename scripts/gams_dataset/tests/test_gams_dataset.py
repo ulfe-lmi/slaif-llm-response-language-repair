@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -217,6 +219,51 @@ class LedgerTests(unittest.TestCase):
         self.store.answers.add(row)
         self.assertTrue(self.store.answers.has_field_value("answer_id", "ans-1"))
         self.assertFalse(self.store.answers.has_field_value("answer_id", "ans-2"))
+
+
+class CliModeTests(unittest.TestCase):
+    """The offline CLI must enforce owner-only creation even when the
+    inherited process umask is group/permissive (an earlier standard
+    CLI ramp inherited umask 002 and produced 0664 files)."""
+
+    def test_cli_enforces_owner_only_modes_under_umask_002(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        try:
+            base = Path(temp.name)
+            root = base / "state"
+            group = f"umask-group-{stable_id(root.name)[:8]}"
+            task_path = base / "tasks.jsonl"
+            task_path.write_text(
+                json.dumps(_task_row(group, "umask-1"), ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            code = (
+                "import os, sys\n"
+                "os.umask(0o002)\n"
+                "from gams_dataset.cli import main\n"
+                "sys.exit(main(['intake', '--root', "
+                + json.dumps(str(root))
+                + ", '--tasks', "
+                + json.dumps(str(task_path))
+                + "]))\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(REPO_ROOT / "scripts")
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", code],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            paths = sorted(p for p in root.rglob("*") if p.is_file())
+            self.assertTrue(paths, "intake created no durable files")
+            for path in sorted(root.rglob("*")):
+                mode = stat.S_IMODE(path.stat().st_mode)
+                want = 0o700 if path.is_dir() else 0o600
+                self.assertEqual(
+                    mode, want, f"{path.relative_to(root)}: {oct(mode)}"
+                )
+        finally:
+            temp.cleanup()
 
 
 class IntakeTests(unittest.TestCase):

@@ -4,7 +4,10 @@ Offline, production-shaped GaMS dataset collection and trainer-ready
 export.  Stdlib only; every durable path is operator-supplied private
 storage (0700 dirs, 0600 files); nothing here touches the runtime
 proxy, and no prompt, credential or raw exchange byte ever reaches
-operational logs.
+operational logs.  Every CLI entry point (``gams_dataset``, teacher,
+export) enforces an owner-only umask (077) at startup, regardless of
+the umask it inherits; programmatic (library) operation must likewise
+set ``os.umask(0o077)`` before creating any durable state.
 
 ## Modules
 

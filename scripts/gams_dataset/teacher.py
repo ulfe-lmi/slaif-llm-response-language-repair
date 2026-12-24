@@ -1403,6 +1403,10 @@ def main(argv: list[str] | None = None) -> int:
     Content-free output only (stable IDs, verdicts, counts)."""
     import argparse
 
+    # Owner-only creation regardless of the inherited umask (before
+    # any archive file creation or worker thread starts).
+    os.umask(0o077)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--targets", required=True, type=Path)
     parser.add_argument("--answers", required=True, type=Path)

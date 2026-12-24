@@ -1006,6 +1006,10 @@ def main(argv: list[str] | None = None) -> int:
     Content-free output only (counts and paths)."""
     import argparse
 
+    # Owner-only creation regardless of the inherited umask (before
+    # any release directory or file is created).
+    os.umask(0o077)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tasks", required=True, type=Path)
     parser.add_argument("--answers", required=True, type=Path)
