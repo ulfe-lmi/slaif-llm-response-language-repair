@@ -18,12 +18,12 @@
   "ARCHITECTURE-for-agents.md": {
    "bytes": 19996,
    "class": "generated",
-   "sha256": "63e3c43b4fe09b48504212399bd7df717bad127596fbe20f285276b99e73ba5a"
+   "sha256": "19841e478c5ea6a9fd711add8a88eacffa5fadb9e21e37a07f21a92df69bfdf4"
   },
   "ARCHITECTURE.md": {
-   "bytes": 148715,
+   "bytes": 155295,
    "class": "immutable",
-   "sha256": "2f7a01f704fca4bc8625ea98d9d36a685893f3723ee04c2a4205040ba88dac78"
+   "sha256": "503f417d7d54279ce2112927aa65b278cb155794491b1b05c0fee3f4467df124"
   },
   "CRITICAL.md": {
    "bytes": 10684,
@@ -31,9 +31,9 @@
    "sha256": "a9ea5fa5db2affabf0f85710f41e37e73b108c0236a58b7efb9c17cb36a07e9e"
   },
   "INSTALL.md": {
-   "bytes": 60772,
+   "bytes": 62227,
    "class": "generated",
-   "sha256": "2a81af35eb36d66861a43b2906c01f53b1abf514c0de438f557fd3421222337a"
+   "sha256": "eeb357053c43851ef2ebd9ce9fd356f5e2bd417f1a61caa1e42bbf522b9dcb83"
   },
   "LICENSE": {
    "bytes": 11357,
@@ -426,14 +426,14 @@
    "sha256": "0a0ebb38c04b03d56344e78cb5926ebb0b2bcffce55ef4b8fa2d4a4ee955aa4c"
   },
   "oap/governance/DISTILLATION-MAP.md": {
-   "bytes": 88603,
+   "bytes": 89805,
    "class": "generated",
-   "sha256": "8b9ce3e322573686b072a3a367060a11fcd3055ac5ac98df808e039a8ad9834d"
+   "sha256": "2af82b31613d6e321da0d08e01c4a76e129f4df987dc977fa4787be7e785dc06"
   },
   "oap/governance/MANIFEST.json": {
-   "bytes": 107563,
+   "bytes": 108765,
    "class": "generated",
-   "sha256": "d5444a4bd0f695f07210ac14570c0a67a2182efc521277130fe3cf2ce782f694"
+   "sha256": "47e31a7f47ac8bb37a424cd211b947a0c9c3c412d5f96620944814a444d1c0fc"
   },
   "oap/governance/WORKSPACE-LAYOUT.json": {
    "bytes": 1131,

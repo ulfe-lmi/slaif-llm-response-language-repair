@@ -78,6 +78,17 @@ WORD_TARGET = "zpisano"
 WORD_REPLACEMENT = "zapisano"
 GAP_ANSWER = "To je novo. zakon zapis."
 
+# Order 056-a group regression fixture: two directly contiguous
+# modifiers before one preserved noun; the COLESLAW phrase evidence
+# positively supports BOTH modifiers for the SAME anchored noun
+# (synthetic public example, exact token offsets below).
+GROUP_ANSWER = "To je modrega velikega kuča."
+GROUP_LEAD = "modrega"
+GROUP_LEAD_REPLACEMENT = "modra"
+GROUP_EXACT = "velikega"
+GROUP_EXACT_REPLACEMENT = "velika"
+GROUP_NOUN_RANGE = (23, 27)
+
 
 def _corpus_db(root: Path) -> Path:
     """Owned tiny real SQLite corpus: known filler words only (the
@@ -144,6 +155,58 @@ def _index_db(root: Path, *, with_pair: bool = True) -> Path:
     return db
 
 
+def _group_index_db(root: Path) -> Path:
+    """Synthetic schema-v2 COLESLAW index for the 056-a group
+    regression: the observed pair (velikega/masc) x (kuča/fem) has NO
+    supported compatible agreement, and the repeatedly attested pairs
+    (velika, kuča) and (modra, kuča) agree with the observed noun -
+    so the pure group proof admits the preceding modifier modrega
+    next to the anchor's exact modifier velikega.  The matching
+    lemma/form rows let the ENABLED grammar route itself prove the
+    adjacent alarm (option ``velika kuča``); pattern_stats stays
+    empty (a missing pattern is 0, never support)."""
+    db = root / "group-index.sqlite"
+    connection = sqlite3.connect(db)
+    connection.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE word_stats (form TEXT PRIMARY KEY, occurrences INTEGER,
+            documents INTEGER, groups INTEGER, upos TEXT, lemma TEXT, cng TEXT);
+        CREATE TABLE pair_stats (left_form TEXT, right_form TEXT,
+            occurrences INTEGER, documents INTEGER, left_lemma TEXT,
+            right_lemma TEXT, cng TEXT);
+        CREATE TABLE lemma_forms (form TEXT, lemma TEXT, upos TEXT,
+            "case" TEXT, gender TEXT, number TEXT, verbform TEXT,
+            degree TEXT, occurrences INTEGER, documents INTEGER);
+        CREATE TABLE pattern_stats (left_upos TEXT, left_case TEXT,
+            left_gender TEXT, left_number TEXT, left_verbform TEXT,
+            right_upos TEXT, right_case TEXT, right_gender TEXT,
+            right_number TEXT, right_verbform TEXT, occurrences INTEGER);
+        INSERT INTO meta VALUES
+            ('index_format', 'coleslaw-index'),
+            ('schema_version', '2');
+        INSERT INTO word_stats VALUES
+            ('kuča', 60, 12, 1, 'NOUN', 'kuča', 'Case=Nom|Gender=Fem|Number=Sing'),
+            ('modrega', 8, 3, 1, 'ADJ', 'moder', 'Case=Gen|Gender=Masc|Number=Sing'),
+            ('velikega', 10, 3, 1, 'ADJ', 'velik', 'Case=Gen|Gender=Masc|Number=Sing');
+        INSERT INTO pair_stats VALUES
+            ('velika', 'kuča', 80, 15, 'velik', 'kuča',
+                'Case=Nom|Gender=Fem|Number=Sing'),
+            ('modra', 'kuča', 40, 8, 'moder', 'kuča',
+                'Case=Nom|Gender=Fem|Number=Sing');
+        INSERT INTO lemma_forms VALUES
+            ('velikega', 'velik', 'ADJ', 'Gen', 'Masc', 'Sing', NULL, 'Pos', 10, 3),
+            ('velika', 'velik', 'ADJ', 'Nom', 'Fem', 'Sing', NULL, 'Pos', 50, 10),
+            ('modrega', 'moder', 'ADJ', 'Gen', 'Masc', 'Sing', NULL, 'Pos', 8, 3),
+            ('modra', 'moder', 'ADJ', 'Nom', 'Fem', 'Sing', NULL, 'Pos', 40, 8),
+            ('kuča', 'kuča', 'NOUN', 'Nom', 'Fem', 'Sing', NULL, NULL, 60, 12);
+        """
+    )
+    connection.commit()
+    connection.close()
+    return db
+
+
 class _ColeslawHarness:
     """One real ConceptProxy (strict mode) with the REAL RepairEngine
     (real coleslaw index or None), the REAL GamsReviewer pointed at the
@@ -158,7 +221,14 @@ class _ColeslawHarness:
         gams_payloads: list[bytes],
         policy: review_policy.ReviewPolicy,
         stream: bool = False,
+        grammar: bool = False,
     ) -> None:
+        # ``grammar`` (order 056-a) enables the opt-in grammar route on
+        # the SAME validated read-only index (schema v2 only); the
+        # default False keeps every pre-056-a harness construction
+        # byte-identical.
+        if grammar and index_path is None:
+            raise ValueError("grammar requires an index")
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.db = _corpus_db(root)
@@ -203,6 +273,7 @@ class _ColeslawHarness:
             policy=policy,
             gams_edge_trim=True,
             coleslaw=self.index,
+            grammar=self.index if grammar else None,
         )
         self.proxy_server = proxy.ConceptProxy(
             ("127.0.0.1", 0),
@@ -425,6 +496,76 @@ class ColeslawIntegrationTests(unittest.TestCase):
                 finally:
                     harness.close()
                     self.harness = None
+
+    def test_group_members_reviewed_sequentially_keep_noun_original_ranges(self) -> None:
+        # Order 056-a, on the ENABLED grammar route (schema-v2
+        # synthetic index, grammar=self.index): a proven
+        # two-modifier fixed-noun group is ONE work item reviewed
+        # sequentially over the normal HTTP route: one exact original
+        # member at a time in source order over the existing
+        # single-target wire shape, the SECOND request observing the
+        # approved first edit in its updated context, the anchored
+        # noun preserved, and the metadata ranges the exact ORIGINAL
+        # coordinates.
+        with tempfile.TemporaryDirectory() as temp:
+            index_path = _group_index_db(Path(temp))
+            self.harness = _ColeslawHarness(
+                GROUP_ANSWER,
+                index_path=index_path,
+                gams_payloads=[
+                    _gams_envelope(GROUP_LEAD_REPLACEMENT),
+                    _gams_envelope(GROUP_EXACT_REPLACEMENT),
+                ],
+                # B = ceil(29 / 16) = 2: exactly the group's full
+                # potential calls against the length-scaled allowance.
+                policy=self._policy(characters_per_call=16),
+                grammar=True,
+            )
+            status, _headers, body = self.harness.exchange(stream=False)
+            self.assertEqual(status, 200)
+            # Both modifiers corrected, the anchored noun preserved.
+            self.assertEqual(self._answer_text(body), "To je modra velika kuča.")
+            details = json.loads(body.decode("utf-8"))["llm_language_repair"]
+            self.assertEqual(details["original_text"], GROUP_ANSWER)
+            # Exact ORIGINAL-coordinate edit ranges (never rebased),
+            # one per group member in source order.
+            self.assertEqual(
+                [
+                    (
+                        edit["original_start"],
+                        edit["original_end"],
+                        edit["replacement"],
+                    )
+                    for edit in details["edits"]
+                ],
+                [
+                    (6, 13, GROUP_LEAD_REPLACEMENT),
+                    (14, 22, GROUP_EXACT_REPLACEMENT),
+                ],
+            )
+            # No edit touches the preserved noun's original range.
+            for edit in details["edits"]:
+                self.assertNotIn(
+                    (edit["original_start"], edit["original_end"]),
+                    [GROUP_NOUN_RANGE],
+                )
+            self.assertTrue(self.harness.wait_gams_calls(2))
+            self.assertEqual(len(self.harness.gams_requests), 2)
+            self.assertEqual(len(self.harness.main_requests), 1)
+            # Source order: the lead member first with its bounded
+            # same-noun options (the ORIGINAL local view), then the
+            # exact member.
+            lead_inner = self._inner(self.harness, self.harness.gams_requests[0])
+            self.assertEqual(lead_inner["izraz"], GROUP_LEAD)
+            self.assertEqual(lead_inner["moznosti"], [GROUP_LEAD_REPLACEMENT])
+            self.assertIn(GROUP_EXACT, str(lead_inner["za"]))
+            exact_inner = self._inner(self.harness, self.harness.gams_requests[1])
+            self.assertEqual(exact_inner["izraz"], GROUP_EXACT)
+            self.assertEqual(exact_inner["moznosti"], [GROUP_EXACT_REPLACEMENT])
+            # The second request sees the approved first edit in its
+            # context, never the stale original.
+            self.assertIn(GROUP_LEAD_REPLACEMENT, str(exact_inner["pred"]))
+            self.assertNotIn(GROUP_LEAD, str(exact_inner["pred"]))
 
     def test_sse_delivery_matches_json(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
