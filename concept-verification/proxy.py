@@ -12,6 +12,7 @@ import re
 import socket
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -66,8 +67,12 @@ from foreign_detection import (
     rederive_foreign,
 )
 from grammar_detection import (
+    GRAMMAR_SCORE,
     GrammarLookupError,
+    ModifierGroup,
+    derive_modifier_group,
     grammar_candidates,
+    modifier_options,
     rederive_grammar,
 )
 from pandoc_protection import (
@@ -1290,6 +1295,249 @@ def _proposal_evidence_unproven(
     return True
 
 
+def _spans_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """Exact original-interval overlap; touching spans do not overlap."""
+    return not (a[1] <= b[0] or b[1] <= a[0])
+
+
+@dataclass(frozen=True)
+class _GrammarGroupPlan:
+    """Order 056-a, R1/R3: the planned GaMS dependency groups.
+
+    ``prepared`` is the transformed deterministic original-order
+    candidate list (ordinary survivors plus the spliced single-token
+    group members); ``member_occurrence`` maps a prepared/occurrence
+    index of a group member to its admitted group index; ``recheck``
+    maps the member's prepared index (== decision index) to the
+    immutable (member ordinal, original noun text) the composed group
+    recheck needs.  Empty maps on the default (non-GaMS) construction
+    and when no group is proven."""
+
+    prepared: list[_PreparedCandidate]
+    member_occurrence: dict[int, int]
+    recheck: dict[int, tuple[int, str]]
+    groups: list[ModifierGroup]
+
+
+@dataclass(frozen=True)
+class _GroupWork:
+    """Order 056-a, R3: one proven group as ONE dispatch work item
+    containing one call per original member (the two contiguous
+    member occurrences), sent sequentially in source order with the
+    actual updated local view between them."""
+
+    group: ModifierGroup
+    member_targets: tuple[BatchTarget, ...]
+    # The exact source prepared items (candidate, neighbors and
+    # bounds) of the two members, source-ordered: the view-edit
+    # gate runs the existing accept on the EXACT source candidate
+    # with the original intervals/neighbors (order 056-a, R2).
+    member_prepared: tuple[_PreparedCandidate, _PreparedCandidate]
+
+
+@dataclass(frozen=True)
+class _GroupDispatchOutcome:
+    """Order 056-a, R3: the validated outcome of one group work item.
+
+    ``records`` holds the per-member ledger records actually
+    prepared/dispatched (each completed member's usage already
+    recorded at its exchange return, order 056-a, R3), ``calls`` the
+    actual attempted-dispatch count and ``failure`` the closed
+    failure reason (None on success)."""
+
+    proposals: dict[str, BatchProposal]
+    records: tuple[dict[str, object], ...]
+    calls: int
+    failure: str | None
+    # A technical evidence failure (RuntimeCorpusError) at the
+    # group view-edit gate: the caller routes it to the existing
+    # late-abort boundary (None otherwise).
+    evidence_reason: str | None
+
+
+def _plan_grammar_groups(
+    text: str,
+    prepared: list[_PreparedCandidate],
+    tokens: list,
+    intervals: list,
+    policy: ReviewPolicy,
+    index: object,
+    protection: ProtectionPolicy,
+) -> _GrammarGroupPlan:
+    """Order 056-a, R1/R3: the GaMS-only group planning.
+
+    Derives a bounded two-modifier fixed-noun group ONLY from an
+    already-eligible adjacent modifier-noun alarm of the SELECTED
+    work: the anchor is either the grammar-route candidate or the
+    legacy COLESLAW phrase candidate (identical span and score - the
+    deterministic insertion order decides which one rode the
+    selection), and :func:`derive_modifier_group` positively proves
+    the exact group from the inputs (contiguity, protection, both
+    same-noun option sets; lookup failures raise
+    :class:`GrammarLookupError` for the caller's early fail-closed
+    boundary).
+
+    Reservation runs at the EXISTING deterministic rank
+    ``(-score, start, end)`` BEFORE lower-ranked ordinary work fills
+    the remaining allowance: an admitted group reserves its FULL
+    potential two calls at the anchor's rank and its preserved noun
+    plus both modifier coordinates against overlapping ordinary work
+    (those candidates are dropped); an established group that does
+    not fit - the remaining allowance at its rank or the coordinates
+    of already-admitted work - is skipped as a unit (neither member
+    is reviewed and the anchor alarm is not reviewed through the
+    ordinary route either).  The surviving ordinary candidates and
+    the spliced single-token members are returned in deterministic
+    original order; the member coordinates are exact frozen-token
+    offsets, never obtained by searching for repeated text."""
+    max_targets = policy.selection_maximum(len(text))
+    groups_by_anchor: dict[int, ModifierGroup] = {}
+    for idx, item in enumerate(prepared):
+        evidence = item.candidate.evidence
+        if (
+            evidence.get("grammar_route") is None
+            and evidence.get("coleslaw_phrase") is not True
+        ):
+            continue
+        group = derive_modifier_group(
+            text, tokens, intervals, index, item.candidate, protection
+        )
+        if group is not None:
+            groups_by_anchor[idx] = group
+    if not groups_by_anchor:
+        return _GrammarGroupPlan(prepared, {}, {}, [])
+    # Existing rank: the group's two reserved calls compete at the
+    # anchor's own rank, so lower-ranked ordinary work - never
+    # higher-ranked - yields the allowance; the actual call count
+    # stays within the length-scaled bound.
+    order = sorted(
+        range(len(prepared)),
+        key=lambda i: (
+            -prepared[i].candidate.score,
+            prepared[i].candidate.start,
+            prepared[i].candidate.end,
+        ),
+    )
+    remaining = max_targets
+    reserved: list[tuple[int, int]] = []
+    admitted: list[ModifierGroup] = []
+    kept: set[int] = set()
+    # The member spans of EVERY established group exclude overlapping
+    # ordinary work even when the group is unit-skipped: a group
+    # member never rides the ordinary route alone (the ordered
+    # no-partial-fallback rule); only unrelated work may still run.
+    established_member_spans: list[tuple[int, int]] = [
+        (member.token.start, member.token.end)
+        for group in groups_by_anchor.values()
+        for member in group.members
+    ]
+    for idx in order:
+        group = groups_by_anchor.get(idx)
+        if group is not None:
+            spans = [
+                (member.token.start, member.token.end)
+                for member in group.members
+            ] + [(group.noun.start, group.noun.end)]
+            if remaining < 2 or any(
+                _spans_overlap(g, r) for g in spans for r in reserved
+            ):
+                # Skip as a unit: neither member is reviewed and the
+                # anchor alarm is not reviewed through the ordinary
+                # route either.
+                continue
+            reserved.extend(spans)
+            admitted.append(group)
+            remaining -= 2
+            continue
+        span = (prepared[idx].candidate.start, prepared[idx].candidate.end)
+        if any(_spans_overlap(span, r) for r in reserved):
+            # An admitted group reserved these coordinates.
+            continue
+        if any(
+            _spans_overlap(span, m) for m in established_member_spans
+        ):
+            # An established group's member span: the no-partial-
+            # fallback exclusion applies whether or not that group
+            # was admitted.
+            continue
+        if remaining < 1:
+            continue
+        kept.add(idx)
+        remaining -= 1
+    if not admitted:
+        # Every established group was unit-skipped: its anchors stay
+        # dropped, the remaining ordinary candidates keep the
+        # established route.
+        return _GrammarGroupPlan(
+            [item for i, item in enumerate(prepared) if i in kept],
+            {},
+            {},
+            [],
+        )
+    member_items: list[_PreparedCandidate] = []
+    for group in admitted:
+        for ordinal in (0, 1):
+            member = group.members[ordinal]
+            token = member.token
+            if ordinal == 0:
+                lead_index = next(
+                    i for i, t in enumerate(tokens) if t.start == token.start
+                )
+                left_token = tokens[lead_index - 1] if lead_index else None
+                right_token = group.members[1].token
+            else:
+                left_token = group.members[0].token
+                right_token = group.noun
+            member_items.append(
+                _PreparedCandidate(
+                    Candidate(
+                        token.start,
+                        token.end,
+                        token.text,
+                        GRAMMAR_SCORE,
+                        {
+                            "grammar_route": "grammar_group",
+                            "grammar_units": [token.text],
+                            "coleslaw_suggestions": member.options,
+                            "grammar_group_ordinal": ordinal,
+                        },
+                    ),
+                    left=left_token.key if left_token is not None else None,
+                    right=right_token.key,
+                    left_bounds=(
+                        (left_token.start, left_token.end)
+                        if left_token is not None
+                        else None
+                    ),
+                    right_bounds=(right_token.start, right_token.end),
+                )
+            )
+    new_prepared = sorted(
+        [item for i, item in enumerate(prepared) if i in kept]
+        + member_items,
+        key=lambda item: item.candidate.start,
+    )
+    member_occurrence: dict[int, int] = {}
+    recheck: dict[int, tuple[int, str]] = {}
+    for group_index, group in enumerate(admitted):
+        for ordinal in (0, 1):
+            token = group.members[ordinal].token
+            prepared_index = next(
+                i
+                for i, item in enumerate(new_prepared)
+                if (
+                    item.candidate.evidence.get("grammar_group_ordinal")
+                    is not None
+                    and item.candidate.start == token.start
+                    and item.candidate.end == token.end
+                )
+            )
+            member_occurrence[prepared_index] = group_index
+            recheck[prepared_index] = (ordinal, group.noun.text)
+    return _GrammarGroupPlan(new_prepared, member_occurrence, recheck, admitted)
+
+
+
 @dataclass
 class RepairEngine:
     index: Path
@@ -1423,6 +1671,14 @@ class RepairEngine:
     # None until detect() runs and after the drain, so no span is
     # retained across requests.
     _detection_spans: tuple[tuple[int, int], ...] | None = None
+    # Order 056-a, R3: the one lock guarding the request-local usage
+    # ledger state above: the owner thread and THIS request's
+    # concurrent review workers both record completed results (a GaMS
+    # group work item aggregates on its dispatching worker thread,
+    # the plain batch paths on the owner thread).  The state is only
+    # read after the request's workers have quiesced (the executor
+    # shuts down before the escape), so write atomicity suffices.
+    _usage_lock = threading.Lock()
 
     def begin_request(
         self, scope: request_lifecycle.CancellationScope | None = None
@@ -1463,6 +1719,41 @@ class RepairEngine:
         if self._review_completed_calls != actual_attempts:
             return None
         return self._review_usage
+
+    def _record_completed_usage(
+        self, record: dict[str, object], result: BatchResult
+    ) -> None:
+        """The existing completed-result usage aggregation (order
+        040-a, R6), synchronized between the owner thread and this
+        request's concurrent review workers (order 056-a, R3):
+        counted whether or not the envelope usage is validated; a
+        completed result without validated usage makes the aggregate
+        sticky unknown.  A GaMS group work item calls this at each
+        member's exchange return - before the next cancellation
+        check - so a cancellation between the two members keeps the
+        completed known result, while a mid-second-call cancellation
+        stays unknown (the completed count stays below the actual
+        attempts)."""
+        with self._usage_lock:
+            self._review_completed_calls += 1
+            if result.usage is not None:
+                record["usage"] = {
+                    "input_tokens": result.usage.input_tokens,
+                    "output_tokens": result.usage.output_tokens,
+                    "total_tokens": result.usage.total_tokens,
+                }
+                aggregate = self._review_usage
+                if aggregate is not None:
+                    self._review_usage = BatchUsage(
+                        aggregate.input_tokens + result.usage.input_tokens,
+                        aggregate.output_tokens + result.usage.output_tokens,
+                        aggregate.total_tokens + result.usage.total_tokens,
+                    )
+                else:
+                    self._review_usage = result.usage
+            else:
+                self._review_usage_sticky_unknown = True
+                self._review_usage = None
 
     def abort_request(
         self, observer: Callable[[list[dict[str, object]]], None]
@@ -1732,6 +2023,335 @@ class RepairEngine:
                 }
             )
         return text
+
+    def _dispatch_group_work(
+        self,
+        text: str,
+        intervals: list,
+        protected: tuple[tuple[int, int], ...],
+        policy: ReviewPolicy,
+        corpus: RuntimeCorpus,
+        work: _GroupWork,
+    ) -> _GroupDispatchOutcome:
+        """Order 056-a, R2/R3: dispatch one proven group work item.
+
+        One exact original member at a time in source order using the
+        existing GaMS single-target wire shape; the second member is
+        sent only after the first proposal outcome is known, with
+        pred/za derived from the ACTUAL updated local view (the first
+        member's approved same-noun option applied - null/identity is
+        keep, a non-option replacement never enters the view) and its
+        structured eligibility and options recomputed against that
+        view (the preserved anchored noun stays fixed).  Cancellation
+        never starts more work; the per-exchange attempt ledger stays
+        thread-local; the closed failure vocabulary and the
+        sticky-unknown / completed-call usage semantics are the
+        existing ones (the caller aggregates).  A re-derivation that
+        cannot be proved is the existing prep-invalid failure."""
+        group = work.group
+        lead_target, modifier_target = work.member_targets
+        lead_options = group.members[0].options
+        scope = self._scope
+
+        def _exchange_calls(
+            before: int, reason: str | None
+        ) -> int:
+            # The actual attempted-dispatch ledger for one member
+            # exchange: thread-local on the dispatching thread (the
+            # sequential main thread included); without a scope the
+            # closed reason labels keep the historical mapping.
+            if scope is not None:
+                return scope.review_dispatch_attempts_current_thread() - before
+            if reason is None:
+                return 1
+            return (
+                0
+                if reason in (
+                    REASON_PROMPT_OVERSIZE,
+                    REASON_REQUEST_OVERSIZE,
+                )
+                else 1
+            )
+
+        slot_reviewer = (
+            self.reviewer
+            if isinstance(self.reviewer, SlotLimitedReviewer)
+            else None
+        )
+        if slot_reviewer is not None:
+            slot_reviewer.set_pre_dispatch_check(self._raise_if_cancelled)
+        try:
+            # ---- member 1 (the lead modifier, exact original) ----
+            self._raise_if_cancelled()
+            before1 = (
+                scope.review_dispatch_attempts_current_thread()
+                if scope is not None
+                else 0
+            )
+            record1: dict[str, object] = {
+                "calls": 0,
+                "targets": 1,
+                "outcome": "skipped",
+                "reason": None,
+                "usage": "unknown",
+            }
+            try:
+                result1 = self.reviewer.review_batch(text, (lead_target,))
+            except request_lifecycle.RequestCancelled:
+                # Dedicated cancellation escapes to the handler exactly
+                # as on the batch paths; it is never a trusted failure.
+                raise
+            except Exception as exc:
+                reason = getattr(exc, "reason", None)
+                if (
+                    type(reason) is not str
+                    or reason not in BOUND_REVIEW_REASONS
+                ):
+                    reason = REASON_FAILED
+                record1["outcome"] = "failed"
+                record1["reason"] = reason
+                record1["calls"] = _exchange_calls(before1, reason)
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1,),
+                    int(record1["calls"]),
+                    reason,
+                    None,
+                )
+            record1["outcome"] = "ok"
+            record1["calls"] = _exchange_calls(before1, None)
+            # Order 056-a, R3: record this member's completed usage
+            # NOW - before the next cancellation check - so a
+            # cancellation between the two members keeps the
+            # completed known result in the ledger (synchronized for
+            # this dispatching thread); the caller never aggregates
+            # it again.
+            self._record_completed_usage(record1, result1)
+            lead_proposal = result1.proposals[lead_target.id]
+            # Group-local approval for the UPDATED VIEW only: apply
+            # the first member's replacement to the local view ONLY
+            # when it is an approved same-noun option of the proven
+            # set AND passes the EXISTING accept on the exact source
+            # candidate (original intervals/neighbors, configured
+            # strict switch) - null/identity is keep, a non-option
+            # or dissenting replacement never enters the view (its
+            # final acceptance is decided later by the existing
+            # gates).
+            member1_edit: str | None = None
+            if (
+                not lead_proposal.keep
+                and isinstance(lead_proposal.replacement, str)
+                and lead_proposal.replacement
+                and lead_proposal.replacement != lead_target.target
+                and lead_proposal.replacement in lead_options
+            ):
+                lead_item = work.member_prepared[0]
+                try:
+                    decision = accept(
+                        text,
+                        lead_item.candidate,
+                        Proposal(
+                            False, lead_proposal.replacement, False
+                        ),
+                        corpus,
+                        intervals,
+                        left=lead_item.left,
+                        right=lead_item.right,
+                        left_bounds=lead_item.left_bounds,
+                        right_bounds=lead_item.right_bounds,
+                        post_llm_verification=(
+                            policy.post_llm_verification
+                        ),
+                        protection=self.protection,
+                    )
+                except RuntimeCorpusError as exc:
+                    # A technical evidence failure at the group
+                    # view-edit gate is the same late boundary as
+                    # during per-proposal acceptance: the caller
+                    # aborts the whole optional pass from the
+                    # immutable original, the first member's actual
+                    # call and usage preserved.
+                    return _GroupDispatchOutcome(
+                        {},
+                        (record1,),
+                        int(record1["calls"]),
+                        None,
+                        exc.reason,
+                    )
+                if decision.accepted:
+                    member1_edit = lead_proposal.replacement
+            # ---- the actual updated local view ----
+            if member1_edit is not None:
+                m1 = group.members[0].token
+                shift = len(member1_edit) - (m1.end - m1.start)
+                updated_text = text[: m1.start] + member1_edit + text[m1.end :]
+                updated_protected = tuple(
+                    (
+                        start + (shift if start >= m1.end else 0),
+                        end + (shift if end >= m1.end else 0),
+                    )
+                    for start, end in protected
+                )
+            else:
+                shift = 0
+                updated_text = text
+                updated_protected = protected
+            # ---- member 2 (the anchor modifier, re-derived) ----
+            self._raise_if_cancelled()
+            m2 = group.members[1].token
+            m2_start = m2.start + shift
+            m2_end = m2.end + shift
+            # The updated-view slice proofs: the rebased member must
+            # still be its exact original token, and the head (the
+            # anchored noun, fixed) must still be its exact original
+            # text; the CURRENT options are re-derived on the
+            # unchanged source slice (order 056-a, R2).
+            noun_start = group.noun.start + shift
+            noun_end = group.noun.end + shift
+            if (
+                updated_text[m2_start:m2_end] != m2.text
+                or updated_text[noun_start:noun_end]
+                != group.noun.text
+            ):
+                record2: dict[str, object] = {
+                    "calls": 0,
+                    "targets": 1,
+                    "outcome": "failed",
+                    "reason": REASON_PREP_INVALID,
+                    "usage": "unknown",
+                }
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1, record2),
+                    int(record1["calls"]),
+                    REASON_PREP_INVALID,
+                    None,
+                )
+            try:
+                updated_options = modifier_options(
+                    m2.text, group.noun.text, self.grammar
+                )
+            except GrammarLookupError as exc:
+                # The same late boundary as the lead view-edit gate:
+                # the caller aborts the whole optional pass, the
+                # first member's actual call and usage preserved.
+                record2 = {
+                    "calls": 0,
+                    "targets": 1,
+                    "outcome": "failed",
+                    "reason": REASON_PREP_INVALID,
+                    "usage": "unknown",
+                }
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1, record2),
+                    int(record1["calls"]),
+                    None,
+                    exc.reason,
+                )
+            if not updated_options:
+                # The updated view no longer positively supports the
+                # second member against the fixed head: the existing
+                # prep-invalid fail-closed boundary; the first
+                # member's actual call and usage stay recorded.
+                record2 = {
+                    "calls": 0,
+                    "targets": 1,
+                    "outcome": "failed",
+                    "reason": REASON_PREP_INVALID,
+                    "usage": "unknown",
+                }
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1, record2),
+                    int(record1["calls"]),
+                    REASON_PREP_INVALID,
+                    None,
+                )
+            rederived = prepare_targets(
+                updated_text,
+                ((m2_start, m2_end, updated_text[m2_start:m2_end]),),
+                updated_protected,
+                policy,
+                id_offset=int(modifier_target.id[1:]),
+                protection=self.protection,
+                gams_edge_trim=self.gams_edge_trim,
+                suggestions=(updated_options,),
+            )
+            if rederived is None:
+                # The updated view cannot prove the second member
+                # (stale/protected/grapheme/oversize): the existing
+                # prep-invalid fail-closed boundary; the first member's
+                # actual call and usage stay recorded.
+                record2: dict[str, object] = {
+                    "calls": 0,
+                    "targets": 1,
+                    "outcome": "failed",
+                    "reason": REASON_PREP_INVALID,
+                    "usage": "unknown",
+                }
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1, record2),
+                    int(record1["calls"]),
+                    REASON_PREP_INVALID,
+                    None,
+                )
+            modifier_live = rederived[0]
+            before2 = (
+                scope.review_dispatch_attempts_current_thread()
+                if scope is not None
+                else 0
+            )
+            record2 = {
+                "calls": 0,
+                "targets": 1,
+                "outcome": "skipped",
+                "reason": None,
+                "usage": "unknown",
+            }
+            try:
+                result2 = self.reviewer.review_batch(
+                    updated_text, (modifier_live,)
+                )
+            except request_lifecycle.RequestCancelled:
+                raise
+            except Exception as exc:
+                reason = getattr(exc, "reason", None)
+                if (
+                    type(reason) is not str
+                    or reason not in BOUND_REVIEW_REASONS
+                ):
+                    reason = REASON_FAILED
+                record2["outcome"] = "failed"
+                record2["reason"] = reason
+                record2["calls"] = _exchange_calls(before2, reason)
+                return _GroupDispatchOutcome(
+                    {},
+                    (record1, record2),
+                    int(record1["calls"]) + int(record2["calls"]),
+                    reason,
+                    None,
+                )
+            record2["outcome"] = "ok"
+            record2["calls"] = _exchange_calls(before2, None)
+            # Order 056-a, R3: the same exchange-return recording for
+            # the second member (synchronized); the caller never
+            # aggregates it again.
+            self._record_completed_usage(record2, result2)
+            return _GroupDispatchOutcome(
+                {
+                    lead_target.id: lead_proposal,
+                    modifier_target.id: result2.proposals[modifier_live.id],
+                },
+                (record1, record2),
+                int(record1["calls"]) + int(record2["calls"]),
+                None,
+                None,
+            )
+        finally:
+            if slot_reviewer is not None:
+                slot_reviewer.set_pre_dispatch_check(None)
 
     def repair(self, text: str) -> str:
         raw_started = time.monotonic()
@@ -2009,6 +2629,72 @@ class RepairEngine:
                         ),
                     )
                 )
+            # Order 056-a, R1/R3: the GaMS-only bounded two-modifier
+            # fixed-noun group planning runs on the EXACT prepared
+            # original-order list (the pure proof and the budget/
+            # reservation rules live in _plan_grammar_groups); a domain
+            # lookup failure is the same early fail-closed evidence
+            # boundary as the detection phase.  The default (non-GaMS)
+            # construction keeps the established ordinary route
+            # byte-identical.
+            if (
+                self.gams_edge_trim
+                and self.grammar is not None
+                and prepared
+                and not selected_invalid
+            ):
+                try:
+                    group_plan = _plan_grammar_groups(
+                        text,
+                        prepared,
+                        tokens,
+                        intervals,
+                        self.policy,
+                        self.grammar,
+                        self.protection,
+                    )
+                except GrammarLookupError as exc:
+                    return self._fail_closed_evidence(
+                        text, raw_started, exc.reason, "early"
+                    )
+                prepared = group_plan.prepared
+                if self._detection_spans is not None:
+                    # Order 056-a (presentation): each admitted
+                    # group's OLD adjacent anchor span (second
+                    # modifier start through noun end) is replaced
+                    # by the two proved modifier spans; unrelated
+                    # pre-selection spans stay, and the noun is
+                    # never marked from the old agreement anchor
+                    # alone.
+                    rewritten: list[tuple[int, int]] = []
+                    for span in self._detection_spans:
+                        group = next(
+                            (
+                                g
+                                for g in group_plan.groups
+                                if span
+                                == (g.members[1].token.start, g.noun.end)
+                            ),
+                            None,
+                        )
+                        if group is not None:
+                            rewritten.extend(
+                                (
+                                    (
+                                        group.members[0].token.start,
+                                        group.members[0].token.end,
+                                    ),
+                                    (
+                                        group.members[1].token.start,
+                                        group.members[1].token.end,
+                                    ),
+                                )
+                            )
+                        else:
+                            rewritten.append(span)
+                    self._detection_spans = tuple(rewritten)
+            else:
+                group_plan = _GrammarGroupPlan(prepared, {}, {}, [])
             # Length-scaled bounded review budget (order 040-a,
             # R1/R2): at most B = ceil(N / characters_per_call) fresh
             # batch requests per completed eligible answer (N the
@@ -2040,6 +2726,14 @@ class RepairEngine:
             # proposals are never applied or retained (order 040-a, R5).
             proposals: dict[str, BatchProposal] = {}
             aligned: list[str] | None = None
+            # Late technical evidence failure state: a known
+            # RuntimeCorpusError during per-proposal acceptance (or
+            # at the GaMS group view-edit gate, order 056-a, R2)
+            # aborts the entire optional pass from the immutable
+            # original, the actual review attempt and known/unknown
+            # usage preserved.
+            late_aborted = False
+            evidence_reason: str | None = None
             reviewer_seconds = 0.0
             if prepared and not selected_invalid:
                 policy = self.policy
@@ -2108,12 +2802,72 @@ class RepairEngine:
                         break
                     previous_end = end
                     seen_spans.add((start, end))
-                batches: list[tuple[BatchTarget, ...]] = []
+                # Dispatch units in deterministic original order
+                # (order 056-a, R3): a regular batch (a consecutive
+                # group of policy.targets_per_call occurrences) or ONE
+                # group work item (a proven group's two contiguous
+                # member occurrences, one call per member).
+                batches: list[tuple[BatchTarget, ...] | _GroupWork] = []
                 prep_invalid = not response_wide_valid
                 if not prep_invalid:
-                    for offset in range(
-                        0, len(occurrences), policy.targets_per_call
-                    ):
+                    offset = 0
+                    while offset < len(occurrences):
+                        group_index = group_plan.member_occurrence.get(offset)
+                        if (
+                            group_index is not None
+                            and offset + 1 < len(occurrences)
+                            and group_plan.member_occurrence.get(offset + 1)
+                            == group_index
+                        ):
+                            # Order 056-a, R3: the proven group is ONE
+                            # work item; each member is prepared as the
+                            # existing GaMS single-target shape (the
+                            # pair is never sent as one target).
+                            lead_targets = prepare_targets(
+                                text,
+                                (occurrences[offset],),
+                                protected,
+                                policy,
+                                id_offset=offset,
+                                protection=self.protection,
+                                gams_edge_trim=self.gams_edge_trim,
+                                suggestions=(
+                                    prepared_suggestions[offset],
+                                ),
+                            )
+                            modifier_targets = (
+                                prepare_targets(
+                                    text,
+                                    (occurrences[offset + 1],),
+                                    protected,
+                                    policy,
+                                    id_offset=offset + 1,
+                                    protection=self.protection,
+                                    gams_edge_trim=self.gams_edge_trim,
+                                    suggestions=(
+                                        prepared_suggestions[offset + 1],
+                                    ),
+                                )
+                            )
+                            if (
+                                lead_targets is None
+                                or modifier_targets is None
+                            ):
+                                # Invalid/stale/protected/oversized
+                                # preparation of ANY member: completed
+                                # original with zero calls, never a
+                                # valid subset (order 014-a, R2).
+                                prep_invalid = True
+                                break
+                            batches.append(
+                                _GroupWork(
+                                    group_plan.groups[group_index],
+                                    (lead_targets[0], modifier_targets[0]),
+                                    (prepared[offset], prepared[offset + 1]),
+                                )
+                            )
+                            offset += 2
+                            continue
                         chunk = occurrences[
                             offset : offset + policy.targets_per_call
                         ]
@@ -2137,12 +2891,19 @@ class RepairEngine:
                             prep_invalid = True
                             break
                         batches.append(targets)
+                        offset += policy.targets_per_call
                 if prep_invalid:
                     # No batch is dispatched; zero calls recorded.
                     review_batch["reason"] = REASON_PREP_INVALID
                 else:
                     aligned = [
-                        target.id for batch in batches for target in batch
+                        target.id
+                        for unit in batches
+                        for target in (
+                            unit.member_targets
+                            if isinstance(unit, _GroupWork)
+                            else unit
+                        )
                     ]
                     review_batch["targets"] = len(aligned)
 
@@ -2191,9 +2952,26 @@ class RepairEngine:
                         )
 
                     try:
+                        # Order 056-a, R3: scoped serialization - with
+                        # strict verification ON and grouped work
+                        # present, the group's view-edit evidence gate
+                        # runs the EXISTING owner-thread corpus SQL, so
+                        # that answer's work items run on the owner
+                        # thread (still through the existing
+                        # process-wide reviewer slots); the
+                        # default-off strict mode retains parallel
+                        # groups.
+                        _strict_groups = (
+                            policy.post_llm_verification
+                            and any(
+                                isinstance(unit, _GroupWork)
+                                for unit in batches
+                            )
+                        )
                         if (
                             len(batches) > 1
                             and policy.review_max_concurrency > 1
+                            and not _strict_groups
                         ):
                             # Order 051-a, R4: the independent targets of ONE completed
                             # answer share the configured process-wide reviewer slots
@@ -2208,13 +2986,33 @@ class RepairEngine:
                             self._raise_if_cancelled()
 
                             def _dispatch_worker(
-                                index: int, batch: tuple[BatchTarget, ...]
-                            ) -> tuple[BatchResult, int]:
+                                index: int,
+                                batch: tuple[BatchTarget, ...] | _GroupWork,
+                            ) -> tuple[BatchResult | _GroupDispatchOutcome, int]:
                                 # Per-batch phase-boundary cancellation check (order
                                 # 030-a, R4); the wrapped reviewer re-checks once the
                                 # process-wide slot is gained, before any transport
                                 # dispatch (this worker's own thread binding).
                                 self._raise_if_cancelled()
+                                if isinstance(batch, _GroupWork):
+                                    # Order 056-a, R3: the group runs its
+                                    # two sequential single-target calls in
+                                    # THIS worker thread (the slot wrapper
+                                    # and the per-exchange attempt ledger
+                                    # stay thread-local); the caller
+                                    # aggregates the completed results on
+                                    # the main thread.
+                                    return (
+                                        self._dispatch_group_work(
+                                            text,
+                                            intervals,
+                                            protected,
+                                            policy,
+                                            corpus,
+                                            batch,
+                                        ),
+                                        0,
+                                    )
                                 scope = self._scope
                                 # Per-exchange attribution (order 051-a,
                                 # R4): the CURRENT thread's ledger count
@@ -2276,22 +3074,29 @@ class RepairEngine:
                                 max_workers=min(policy.review_max_concurrency, len(batches)),
                                 thread_name_prefix="review-batch",
                             )
-                            futures: list[Future[tuple[BatchResult, int]]] = [
+                            futures: list[
+                                Future[tuple[BatchResult | _GroupDispatchOutcome, int]]
+                            ] = [
                                 executor.submit(_dispatch_worker, index, batch)
                                 for index, batch in enumerate(batches)
                             ]
                             first_failure: str | None = None
                             try:
                                 for index, future in enumerate(futures):
-                                    record: dict[str, object] = {
-                                        "calls": 0,
-                                        "targets": len(batches[index]),
-                                        "outcome": "skipped",
-                                        "reason": None,
-                                        # Request-local default: explicit unknown until
-                                        # this batch produces validated usage.
-                                        "usage": "unknown",
-                                    }
+                                    unit = batches[index]
+                                    record: dict[str, object] = (
+                                        {}
+                                        if isinstance(unit, _GroupWork)
+                                        else {
+                                            "calls": 0,
+                                            "targets": len(unit),
+                                            "outcome": "skipped",
+                                            "reason": None,
+                                            # Request-local default: explicit unknown until
+                                            # this batch produces validated usage.
+                                            "usage": "unknown",
+                                        }
+                                    )
                                     try:
                                         batch_result, calls = future.result()
                                     except request_lifecycle.RequestCancelled:
@@ -2333,43 +3138,79 @@ class RepairEngine:
                                             review_batch["outcome"] = "failed"
                                             review_batch["reason"] = reason
                                     else:
-                                        record["outcome"] = "ok"
-                                        record["calls"] = calls
-                                        # One completed result (order 040-a, R6): counted
-                                        # whether or not its envelope usage is validated.
-                                        self._review_completed_calls += 1
-                                        # Actual reviewer usage, separately from main
-                                        # usage.
-                                        if batch_result.usage is not None:
-                                            record["usage"] = {
-                                                "input_tokens": (
-                                                    batch_result.usage.input_tokens
-                                                ),
-                                                "output_tokens": (
-                                                    batch_result.usage.output_tokens
-                                                ),
-                                                "total_tokens": (
-                                                    batch_result.usage.total_tokens
-                                                ),
-                                            }
-                                            aggregate = self._review_usage
-                                            if aggregate is not None:
-                                                self._review_usage = BatchUsage(
-                                                    aggregate.input_tokens
-                                                    + batch_result.usage.input_tokens,
-                                                    aggregate.output_tokens
-                                                    + batch_result.usage.output_tokens,
-                                                    aggregate.total_tokens
-                                                    + batch_result.usage.total_tokens,
-                                                )
+                                        if isinstance(
+                                            batch_result, _GroupDispatchOutcome
+                                        ):
+                                            # Order 056-a, R3: the group's
+                                            # per-member ledger records;
+                                            # each member's completed usage
+                                            # was ALREADY recorded at its
+                                            # exchange return inside
+                                            # _dispatch_group_work
+                                            # (synchronized for this worker
+                                            # thread), so nothing is
+                                            # aggregated again here - a
+                                            # cancellation between the two
+                                            # members keeps the completed
+                                            # known result, a
+                                            # mid-second-call cancellation
+                                            # stays unknown.
+                                            review_batches.extend(
+                                                batch_result.records
+                                            )
+                                            if (
+                                                batch_result.failure is not None
+                                            ):
+                                                for unit_record in batch_result.records:
+                                                    if unit_record["calls"]:
+                                                        self._review_usage_sticky_unknown = True
+                                                        self._review_usage = None
+                                                if first_failure is None:
+                                                    # The FIRST failed unit
+                                                    # in original order
+                                                    # labels the response
+                                                    # and discards
+                                                    # uncommitted
+                                                    # proposals;
+                                                    # already-dispatched
+                                                    # later units still
+                                                    # complete and are
+                                                    # accounted honestly.
+                                                    first_failure = (
+                                                        batch_result.failure
+                                                    )
+                                                    aligned = None
+                                                    proposals.clear()
+                                                    review_batch["outcome"] = "failed"
+                                                    review_batch["reason"] = batch_result.failure
                                             else:
-                                                self._review_usage = batch_result.usage
+                                                if first_failure is None:
+                                                    proposals.update(
+                                                        batch_result.proposals
+                                                    )
+                                                if batch_result.evidence_reason is not None:
+                                                    # The same late boundary
+                                                    # as per-proposal
+                                                    # acceptance; the other
+                                                    # in-flight units keep
+                                                    # completing and are
+                                                    # accounted honestly.
+                                                    late_aborted = True
+                                                    evidence_reason = batch_result.evidence_reason
                                         else:
-                                            self._review_usage_sticky_unknown = True
-                                            self._review_usage = None
-                                        if first_failure is None:
-                                            proposals.update(batch_result.proposals)
-                                        review_batches.append(record)
+                                            record["outcome"] = "ok"
+                                            record["calls"] = calls
+                                            # One completed result (order
+                                            # 040-a, R6): counted whether
+                                            # or not its envelope usage is
+                                            # validated (synchronized,
+                                            # order 056-a, R3).
+                                            self._record_completed_usage(
+                                                record, batch_result
+                                            )
+                                            if first_failure is None:
+                                                proposals.update(batch_result.proposals)
+                                            review_batches.append(record)
                             finally:
                                 # In-flight owned exchanges keep their bounded deadlines;
                                 # pending work is already dropped on cancellation.
@@ -2382,6 +3223,59 @@ class RepairEngine:
                                 # cancelled request starts no new reviewer
                                 # work.
                                 self._raise_if_cancelled()
+                                if isinstance(batch, _GroupWork):
+                                    # Order 056-a, R3: one proven group is
+                                    # ONE work item - one call per original
+                                    # member in source order, the second
+                                    # only after the first proposal outcome
+                                    # is known (the slot wrapper, the
+                                    # per-exchange ledger and the
+                                    # cancellation checks are inside).
+                                    outcome = self._dispatch_group_work(
+                                        text,
+                                        intervals,
+                                        protected,
+                                        policy,
+                                        corpus,
+                                        batch,
+                                    )
+                                    # Order 056-a, R3: each member's
+                                    # completed usage was ALREADY
+                                    # recorded at its exchange return
+                                    # inside _dispatch_group_work
+                                    # (synchronized), so nothing is
+                                    # aggregated again here.
+                                    review_batches.extend(outcome.records)
+                                    if outcome.failure is not None:
+                                        # A group dispatch failure stops
+                                        # later units and discards
+                                        # uncommitted proposals (order
+                                        # 040-a, R5); the actual member
+                                        # calls stay accounted.
+                                        for unit_record in outcome.records:
+                                            if unit_record["calls"]:
+                                                self._review_usage_sticky_unknown = True
+                                                self._review_usage = None
+                                        aligned = None
+                                        proposals.clear()
+                                        review_batch["outcome"] = "failed"
+                                        review_batch["reason"] = outcome.failure
+                                        break
+                                    if outcome.evidence_reason is not None:
+                                        # The same late boundary as
+                                        # per-proposal acceptance (order
+                                        # 016-a, R4): abort the whole
+                                        # optional pass, the actual review
+                                        # attempt preserved.
+                                        late_aborted = True
+                                        evidence_reason = (
+                                            outcome.evidence_reason
+                                        )
+                                        aligned = None
+                                        proposals.clear()
+                                        break
+                                    proposals.update(outcome.proposals)
+                                    continue
                                 attempts_before = (
                                     self._scope.review_dispatch_attempts()
                                     if self._scope is not None
@@ -2456,43 +3350,13 @@ class RepairEngine:
                                     record["calls"] = _dispatch_calls(
                                         attempts_before, None
                                     )
-                                    # One completed result (order 040-a, R6):
-                                    # counted whether or not its envelope
-                                    # usage is validated.
-                                    self._review_completed_calls += 1
-                                    # Actual reviewer usage, separately from
-                                    # main usage.  A dispatched batch without
-                                    # validated usage makes the aggregate
-                                    # sticky unknown - never partial-as-total,
-                                    # never reverted to known by a later
-                                    # batch.
-                                    if batch_result.usage is not None:
-                                        record["usage"] = {
-                                            "input_tokens": (
-                                                batch_result.usage.input_tokens
-                                            ),
-                                            "output_tokens": (
-                                                batch_result.usage.output_tokens
-                                            ),
-                                            "total_tokens": (
-                                                batch_result.usage.total_tokens
-                                            ),
-                                        }
-                                        aggregate = self._review_usage
-                                        if aggregate is not None:
-                                            self._review_usage = BatchUsage(
-                                                aggregate.input_tokens
-                                                + batch_result.usage.input_tokens,
-                                                aggregate.output_tokens
-                                                + batch_result.usage.output_tokens,
-                                                aggregate.total_tokens
-                                                + batch_result.usage.total_tokens,
-                                            )
-                                        else:
-                                            self._review_usage = batch_result.usage
-                                    else:
-                                        self._review_usage_sticky_unknown = True
-                                        self._review_usage = None
+                                    # One completed result (order 040-a,
+                                    # R6): counted whether or not its
+                                    # envelope usage is validated
+                                    # (synchronized, order 056-a, R3).
+                                    self._record_completed_usage(
+                                        record, batch_result
+                                    )
                                     proposals.update(batch_result.proposals)
                                     review_batches.append(record)
                     finally:
@@ -2535,11 +3399,6 @@ class RepairEngine:
             decisions: list[dict[str, object]] = []
             edits: list[tuple[int, int, str]] = []
             composed_records: list[composed_validation.ComposedRecord] = []
-            # Late technical evidence failure state: a known
-            # RuntimeCorpusError during per-proposal acceptance aborts the
-            # entire optional pass from the immutable original.
-            late_aborted = False
-            evidence_reason: str | None = None
             # R6 mapping failure state: a validation mapping that cannot
             # be proved aborts the whole optional pass to the completed
             # original (order 027-a, requirement 6).
@@ -2559,14 +3418,18 @@ class RepairEngine:
                     # The optional pass already aborted: no earlier accepted
                     # edit survives and no further proposal is applied; the
                     # reviewer proposal is retained separately as untrusted
-                    # data, never as an acceptance.
+                    # data, never as an acceptance.  A failed group unit
+                    # contributed NO proposal for its member ids (order
+                    # 056-a, R2), so the lookup is a get - never an
+                    # index that could miss.
                     if aligned is not None and proposals is not None:
-                        batch_proposal = proposals[aligned[index]]
-                        proposal_record = {
-                            "keep": batch_proposal.keep,
-                            "replacement": batch_proposal.replacement,
-                            "needs_wider_edit": batch_proposal.needs_wider_edit,
-                        }
+                        batch_proposal = proposals.get(aligned[index])
+                        if batch_proposal is not None:
+                            proposal_record = {
+                                "keep": batch_proposal.keep,
+                                "replacement": batch_proposal.replacement,
+                                "needs_wider_edit": batch_proposal.needs_wider_edit,
+                            }
                     acceptance = {
                         "accepted": False,
                         "reason": "evidence-abort",
@@ -2751,6 +3614,54 @@ class RepairEngine:
                             **_domain_kwargs,
                         )
                     )
+            # Order 056-a, R2: the final group gate before composed
+            # validation - a proven group's candidate edits stand
+            # ONLY when BOTH members carry an accepted record (the
+            # accepted same-noun option edit; a keep, an identity and
+            # a rejected proposal have no accepted record): a
+            # partially kept group is not compatible with the fixed
+            # anchored noun, so its surviving member record is
+            # dropped and marked with the existing composed-rejected
+            # disposition while unrelated ordinary records and the
+            # actual reviewer call/usage ledger stay untouched.
+            if group_plan.groups and not late_aborted:
+                _records_by_decision = {
+                    record.decision_index: record
+                    for record in composed_records
+                }
+                _accepted_member_indices: dict[int, list[int]] = {}
+                for _prepared_index, _gi in group_plan.member_occurrence.items():
+                    if _prepared_index in _records_by_decision:
+                        _accepted_member_indices.setdefault(_gi, []).append(
+                            _prepared_index
+                        )
+                _partial: set[int] = set()
+                for _member_indices in _accepted_member_indices.values():
+                    # Two accepted members: the group's records form
+                    # the candidate edits (the composed stage and the
+                    # group recheck still apply).  Fewer: a partial
+                    # group - its surviving record is dropped.
+                    if len(_member_indices) != 2:
+                        _partial.update(_member_indices)
+                if _partial:
+                    composed_records = [
+                        record
+                        for record in composed_records
+                        if record.decision_index not in _partial
+                    ]
+                    edits = [
+                        (record.start, record.end, record.replacement)
+                        for record in composed_records
+                    ]
+                    for _member_index in _partial:
+                        decisions[_member_index]["acceptance"] = {
+                            "accepted": False,
+                            "reason": composed_validation.COMPOSED_REJECTED,
+                            "replacement": None,
+                        }
+                        decisions[_member_index]["failure"] = (
+                            composed_validation.COMPOSED_REJECTED
+                        )
             if not late_aborted and edits:
                 self._raise_if_cancelled()
                 # Composed-result validation (order 027-a, requirements
@@ -2776,6 +3687,84 @@ class RepairEngine:
                     for record in composed_records
                 ):
 
+                    def _group_recheck(
+                        record: composed_validation.ComposedRecord,
+                        view: str,
+                        view_intervals: list,
+                        start: int,
+                        end: int,
+                    ) -> tuple[str, ...]:
+                        """Order 056-a, R2: the final group gate recheck.
+
+                        Locate the EXACT rebased member (the mapping
+                        gate already proved ``view[start:end] ==
+                        record.text`` and an actual token there),
+                        then the following 1 or 2 tokens as
+                        predetermined by the immutable member
+                        ordinal: the preserved anchored noun must be
+                        that token with the EXACT original noun text
+                        (the shared head, never edited) and every
+                        gap along the way open.  Only then re-derive
+                        the member's one-word options on the
+                        unchanged source slice (the existing
+                        COLESLAW phrase evidence; lookup failures
+                        raise for the existing late boundary).  Any
+                        unproved fact returns no options - the
+                        member's interacting component (its whole
+                        group) is rejected, so no group edit
+                        survives on incomplete proof."""
+                        ordinal, noun_text = group_plan.recheck[
+                            record.decision_index
+                        ]
+                        if view[start:end] != record.text:
+                            return ()
+                        view_tokens = tokenize(view, view_intervals)
+                        token_index = next(
+                            (
+                                i
+                                for i, token in enumerate(view_tokens)
+                                if token.start == start
+                            ),
+                            None,
+                        )
+                        if token_index is None:
+                            return ()
+                        member_token = view_tokens[token_index]
+                        if member_token.end != end:
+                            return ()
+                        # The anchored noun: the next token (the
+                        # modifier member, ordinal 1) or the token
+                        # after the modifier (the lead member,
+                        # ordinal 0).
+                        noun_index = (
+                            token_index + 2 if ordinal == 0 else token_index + 1
+                        )
+                        if noun_index >= len(view_tokens):
+                            return ()
+                        noun_token = view_tokens[noun_index]
+                        if view[noun_token.start : noun_token.end] != noun_text:
+                            return ()
+
+                        def _gap_open(left_t, right_t) -> bool:
+                            return not any(
+                                left_t.end <= item.start < right_t.start
+                                and item.end > left_t.end
+                                for item in view_intervals
+                            )
+
+                        if ordinal == 0:
+                            middle_token = view_tokens[token_index + 1]
+                            if not _gap_open(member_token, middle_token):
+                                return ()
+                            if not _gap_open(middle_token, noun_token):
+                                return ()
+                        else:
+                            if not _gap_open(member_token, noun_token):
+                                return ()
+                        return modifier_options(
+                            record.text, noun_text, self.grammar
+                        )
+
                     def _domain_recheck(
                         record: composed_validation.ComposedRecord,
                         view: str,
@@ -2791,6 +3780,14 @@ class RepairEngine:
                         # length-changing edit is composed); start/end
                         # are only the exact slice of the composed
                         # view for the route's bounded re-derivation.
+                        if record.domain_route == "grammar_group":
+                            # Order 056-a, R2: the group member's
+                            # final compatibility gate (the fixed
+                            # anchored noun, the open gaps and the
+                            # same-noun option set).
+                            return _group_recheck(
+                                record, view, view_intervals, start, end
+                            )
                         if record.domain_route == "foreign":
                             return rederive_foreign(
                                 view,

@@ -797,6 +797,44 @@ its word/phrase options abstains and keeps the existing options; no
 context parser or grammar generation changes, and the GaMS wire shape is
 unchanged.
 
+Sequential group review of linked modifiers (order 056-a). A pure,
+bounded group proof over the existing COLESLAW phrase evidence may
+join a preceding directly contiguous modifier to an already-eligible
+adjacent modifier-noun agreement alarm: the proof re-derives everything
+from the inputs (no route-label trust, no offsets obtained by
+searching for repeated text) — the anchor is exactly two consecutive
+frozen tokens whose exact original slice, ONE open single-space gap and
+eligible lowercase units are proved, a direct protected-overlap
+rejection covers the whole proven region, and the phrase evidence
+(with its compatible-agreement and material-ambiguity vetoes and its
+repeated-attestation floor) positively supports the SAME anchored noun
+for both modifiers; the preserved noun is never a group member and is
+never edited, each member records its exact original token and proved
+options, and any unproved fact returns no group, retaining the
+established ordinary route. On the GaMS path such a proven group is one
+work item: one exact original member is reviewed at a time in source
+order over the EXISTING single-target wire shape, with pred/za and
+options re-derived from the actual updated local view before each send
+(the earlier accepted edit is visible to the later call); only approved
+same-lemma options are applied, accepted edits are held group-locally
+and re-proved against the shared anchored noun, the protected intervals
+and each original slice before exact original-coordinate edits enter
+the final composition, and no re-rendered or regenerated text is ever
+returned. The group's full potential calls are reserved against the
+existing length-scaled allowance at admission; independent groups run
+through the existing per-process concurrency slots, no second call of
+a group starts until its first proposal outcome is known, the frontier
+is deterministic, cancellation never starts more work, and a technical
+failure keeps the existing fail-closed semantics with the actual
+attempt/usage ledger reflecting partial refusal and rejected groups.
+With the explicit strict corpus mode (`post_llm_verification` true)
+and a linked group present, that answer's reviews stay on the
+request-owning thread so the sequential calls share the existing
+request-local SQLite connection and query budget; the process-wide
+reviewer concurrency across requests stays configured, and at the
+shipped default (corpus post-verification off) the independent
+groups of one answer can still run concurrently.
+
 ## 10. Isolated Qwen review
 
 Up to **B versioned, occurrence-addressed reviewer batches** (`batch-v1`)
@@ -1629,3 +1667,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | (1) The operator prepare path gains an explicit finite unigram profile selection (the shipped default legacy build byte-identical to the pre-055-a CLI, meta and counts): the full profile ingests the complete lowercase-forms member of the SAME pinned archive under distinct finite member and row caps, strict CRLF, the pinned header/marker, explicit Unicode casefold keys, finite normalized SQLite INTEGER counts with clean overflow refusal, recorded provenance, atomic publication (unique operator-owned sibling temporary verified for count sanity, integrity and integer typeof before an atomic rename), output-symlink refusal including dangling, and self-source output refusal by path or inode; old indexes open and read unchanged (§8). (2) A fixed proposal-topology guard, independent of post_llm_verification, requires a replacement appropriate to the exact proved agreement target — the COLESLAW agreement phrase keeps its proved noun byte-identical, its two-token count and its membership in the pair's attested options, and the grammar route keeps its exact token count — refusing a fragment (for example a bare adjective) with the fixed content-free proposal-topology-rejected label while a validated full phrase or exact scoped modifier fix stays eligible, neighboring unrelated accepted edits remain, and no length-changing lexical repair outside the agreement routes is prohibited (§11). (3) A fixed single-word lexical gate refuses an accepted ordinary single-word replacement of an attested Slovenian-known word that is proven neither by a positively attested same-lemma form nor by exact comparable context evidence, with the fixed content-free proposal-evidence-unproven label; every other candidate shape is out of scope and absent evidence is never an implicit veto (§11). (4) Under a schema-v2 index, a single-word COLESLAW modifier with exact one open single-space adjacency to an unambiguous one-reading head noun prefers up to four positively attested compatible same-lemma inflections before its close-spelling list, with the head's reading recorded as provenance and abstention on ambiguity, already-compatible source, v1 index or a two-word target with only word/phrase options (§9). |
 | Preserved | The legacy build CLI output, meta and counts byte-identical; every structural acceptance guard, both verification modes and their labels, the review budgets, envelopes and failure semantics; the GaMS wire shape and all authorization/timeout invariants; the n-gram member identity and the censoring policy; the shipped opt-in defaults; the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.18, PLAN/CRITICAL and every unrelated default. |
 | Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; the focused importer suite (synthetic pinned-identity archives, legacy parity, full casefold keys, invalid-row matrix, atomicity, dangling symlink, self-source and overflow fail-clean), the COLESLAW detection and real-listener integration suites including the bare-adjective fragment regression, and the concept/runtime-corpus suites are actual and source-bound under the pinned Pandoc; the actual full source build on the operator-owned private path (4,220,226 distinct unigrams, 5,593,845 rows, integrity ok, zero non-integer counts, SHA-256 matching the private probe index) is independently qualified. final CI recorded independently. No future pass claim. |
+
+### 18.20 Current revision (2.18, 2026-12-24)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `25cc61ec8e3ab22e3bd1128c9a03b1ed465d27bd` |
+| Prior architecture | 2.17, SHA-256 `2f7a01f704fca4bc8625ea98d9d36a685893f3723ee04c2a4205040ba88dac78` |
+| Authority and class | Owner: review linked grammatical corrections sequentially (order 056-a; provenance H: owner authorized the Trubar improvements, A: exact-span protected repair and isolated bounded review per sections 9, 10 and 12, E: in isolated GaMS calls the full phrase was dropped or kept, whereas sequentially correcting two single modifiers in the updated context gave the correct phrase, and the published v2 COLESLAW positively supports both modifiers for the same anchored noun). D0 reversible in-scope change with exact original span and safe abstention. |
+| Bounded change | (1) A pure, bounded two-modifier fixed-noun group proof in the grammar module (`derive_modifier_group` / `modifier_options`, §9): derived only from an already-eligible adjacent modifier-noun agreement alarm by reusing the EXISTING COLESLAW phrase evidence (the established supported-set proof with its compatible-agreement and material-ambiguity vetoes and repeated-attestation floor, retaining only alternatives with the identical noun surface), with proved exact open single-space contiguity, eligible lowercase units, a direct protected-overlap rejection over the whole proven region, and exact original token slices (offsets never obtained by searching for repeated text); the preserved noun is never edited, each member records its token and proved options, every unproved fact retains the established ordinary route, and the existing GrammarLookupError fail-closed boundary applies. (2) On the GaMS path a proven group is ONE work item reviewed sequentially: one exact original member at a time in source order over the existing single-target wire shape, pred/za and options re-derived from the actual updated local view before each send, only approved same-lemma options applied, group-locally held accepted edits re-proved against the shared anchored noun, the protected intervals and each original slice before exact original-coordinate edits enter the final composition, and no re-rendered or regenerated text. (3) The group's full potential calls are reserved against the existing length-scaled allowance at admission; independent groups run through the existing per-process concurrency slots, no second group call starts before its first proposal outcome is known, the frontier and exact-span output are deterministic, cancellation never starts more work, technical failure keeps the existing fail-closed semantics, and the review/usage records reflect actual attempts including partial refusal and rejected groups. (4) Focused synthetic regressions: the helper proof suite, the actual-engine sequential group (length-expanding first edit observed by the later call, exact final offsets, noun preserved), early keep, invalid second proposal, cancellation before second dispatch, interacting and disjoint groups, missing or ambiguous evidence, protected gaps and a too-small budget, under the pinned Pandoc. |
+| Preserved | The ordinary batch route in place and every ordinary candidate's wire shape; all acceptance guards, composed rechecks, review budgets, envelopes and failure semantics; the shipped opt-in defaults (the grammar setting stays disabled until release qualification); the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.19, PLAN/CRITICAL and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; the focused helper-proof suite, the focused actual-engine sequential-group regressions and the one normal HTTP end-to-end regression are actual and source-bound under the pinned Pandoc with controlled local reviewer responses; the added workload and elapsed cost are benchmarked at the same capped concurrency. final CI recorded independently. No future pass claim. |

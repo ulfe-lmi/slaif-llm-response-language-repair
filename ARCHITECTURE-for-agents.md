@@ -1,8 +1,8 @@
 # Compact architecture
 
-SHA-256:ARCHITECTURE 2.17 `2f7a01f704fca4bc8625ea98d9d36a685893f3723ee04c2a4205040ba88dac78`
+SHA-256:ARCHITECTURE 2.18 `503f417d7d54279ce2112927aa65b278cb155794491b1b05c0fee3f4467df124`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
-Order055-a;history:root section18.19.MANIFEST.json.
+Order056-a;history:root section18.20.MANIFEST.json.
 Ambiguity:stop affected work,ask strategy.
 
 ## Stable invariants

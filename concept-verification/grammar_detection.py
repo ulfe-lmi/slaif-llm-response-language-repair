@@ -26,6 +26,13 @@ noun vetoes the pair (the demonstrated comma-ambiguity veto).
 Operational lookup failures raise :class:`GrammarLookupError` (fixed
 content-free label) - the engine preserves the completed original with
 zero edits, the same fail-closed boundary as the COLESLAW phrase pass.
+
+Order 056-a, R1 adds the pure two-modifier fixed-noun group proof
+(:func:`derive_modifier_group` / :func:`modifier_options`) over the
+existing COLESLAW phrase evidence: a preceding directly contiguous
+modifier joins the anchor's exact modifier-noun alarm only under the
+proved contiguity, eligibility, protection and anchored-noun evidence
+above; the preserved noun is never edited.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+from dataclasses import dataclass
 
 from coleslaw_index import ColeslawIndex, ColeslawIndexError, LemmaForm, PatternTag
 from detector import (
@@ -87,6 +95,30 @@ class GrammarLookupError(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class ModifierMember:
+    """One group modifier (order 056-a, R1): its EXACT original token
+    (offsets from the frozen tokenization, never re-derived by
+    searching for repeated text) and its already-proved ``options``
+    (bounded same-noun alternatives from the existing COLESLAW phrase
+    evidence); the proxy may recompute them before dispatch."""
+
+    token: Token
+    options: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ModifierGroup:
+    """A proven bounded two-modifier dependency group over ONE
+    preserved, never-edited anchored noun (order 056-a, R1).  The
+    members are source-ordered (preceding modifier first, then the
+    exact modifier), each carrying its token and proved options; the
+    noun is read-only context, never edited."""
+
+    members: tuple[ModifierMember, ModifierMember]
+    noun: Token
 
 
 _LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
@@ -608,6 +640,138 @@ def grammar_candidates(
             )
         )
     return candidates
+
+
+def modifier_options(
+    modifier: str,
+    noun: str,
+    index: ColeslawIndex,
+) -> tuple[str, ...]:
+    """Order 056-a, R1: the one-word modifier alternatives for one
+    observed adjacent lowercase ``modifier noun`` pair.
+
+    Derives the options by reusing the EXISTING COLESLAW phrase
+    evidence (``index.phrase`` - the established supported-set proof
+    with its material-ambiguity and compatible-agreement vetoes and
+    repeated-attestation floor) and retaining only whole alternative
+    pairs whose noun surface is byte-identical to the observed
+    (lowercase) noun - the anchored-noun proof.  Returns the modifier
+    half, deduplicated in the phrase evidence's deterministic order.
+    ``()`` on valid/ambiguous evidence or a differing noun surface;
+    lookup failures raise :class:`GrammarLookupError` exactly like
+    the rest of the route."""
+    if type(modifier) is not str or type(noun) is not str:
+        raise TypeError("modifier and noun must be strings")
+    noun_key = noun.casefold()
+    options: list[str] = []
+    for pair in _lookup(index, "phrase", modifier, noun):
+        words = pair.split()
+        if len(words) == 2 and words[1] == noun_key:
+            options.append(words[0])
+    return tuple(dict.fromkeys(options))
+
+
+def derive_modifier_group(
+    text: str,
+    tokens: list[Token],
+    intervals: list[Interval],
+    index: ColeslawIndex,
+    anchor: Candidate,
+    policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+) -> ModifierGroup | None:
+    """Order 056-a, R1: the pure two-modifier fixed-noun group proof.
+
+    A preceding directly contiguous modifier joins the anchor's exact
+    modifier-noun alarm ONLY when every fact is proved from the
+    inputs - no route-label trust, no offsets obtained by searching
+    for repeated text:
+
+    * the anchor's span is exactly two consecutive tokens of the
+      frozen tokenization, the anchor text still equals the exact
+      original slice, the gap between them is ONE ASCII space with a
+      proved open (unprotected) adjacency (the existing conn-style
+      gap proof; a protected gap rejects with ``None``), and both are
+      eligible units;
+    * the existing COLESLAW phrase evidence positively supports the
+      SAME anchored noun for the anchor's modifier (the established
+      alarm) and for the preceding modifier (lemma/POS support,
+      attested inflection for the anchored noun, and the phrase
+      policy's vetoes);
+    * the preceding token is a directly contiguous eligible unit
+      with a proved open single-space gap to the anchor's modifier.
+
+    Defenses against stale inputs: every member token's slice must
+    still equal its exact original text, the contiguous proven region
+    (lead start to noun end) is rejected outright when ANY protection
+    interval overlaps it (not only the gap proofs), and the group
+    abstains for ANY non-lowercase unit - the phrase evidence itself
+    qualifies lowercase only, so a non-lowercase unit retains the
+    established ordinary route instead of a guessed grouping.
+
+    The preserved noun is never a group member (it stays the group's
+    read-only ``noun``).  ``None`` retains the
+    established ordinary route (a group that does not fit is skipped
+    as a unit); lookup failures raise :class:`GrammarLookupError`
+    (fail-closed, the existing boundary).  Bounded work: one token
+    scan plus at most two phrase lookups and a constant number of
+    shared gates - no new threshold, no grammar-engine copy."""
+    if not 0 <= anchor.start < anchor.end <= len(text):
+        return None
+    if text[anchor.start : anchor.end] != anchor.text:
+        return None
+    start_index = next(
+        (i for i, token in enumerate(tokens) if token.start == anchor.start),
+        None,
+    )
+    if start_index is None or start_index + 1 >= len(tokens):
+        return None
+    modifier, noun = tokens[start_index], tokens[start_index + 1]
+    if noun.end != anchor.end:
+        return None
+    previous = start_index - 1
+    if previous < 0:
+        return None
+    lead = tokens[previous]
+    for unit in (lead, modifier, noun):
+        # Stale-token defense: each member slice must still equal its
+        # exact original token text.
+        if text[unit.start : unit.end] != unit.text:
+            return None
+        # Case-safe abstention: the phrase evidence qualifies
+        # lowercase only.
+        if not unit.text.islower():
+            return None
+    # Direct protected-overlap rejection over the whole proven
+    # contiguous region [lead.start, noun.end) - a stale token list
+    # may overlap protection that its gaps do not prove.
+    if any(
+        interval.start < noun.end and lead.start < interval.end
+        for interval in intervals
+    ):
+        return None
+    if (
+        text[modifier.end : noun.start] != " "
+        or not _between_is_open(modifier, noun, intervals)
+        or text[lead.end : modifier.start] != " "
+        or not _between_is_open(lead, modifier, intervals)
+    ):
+        return None
+    for unit in (lead, modifier, noun):
+        if not _eligible_unit(text, unit, policy):
+            return None
+    anchor_options = modifier_options(modifier.key, noun.key, index)
+    if not anchor_options:
+        return None
+    lead_options = modifier_options(lead.key, noun.key, index)
+    if not lead_options:
+        return None
+    return ModifierGroup(
+        members=(
+            ModifierMember(lead, lead_options),
+            ModifierMember(modifier, anchor_options),
+        ),
+        noun=noun,
+    )
 
 
 def rederive_grammar(

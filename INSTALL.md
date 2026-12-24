@@ -667,6 +667,30 @@ acceptance, protection and exact-span gate stays in force; no raw
 document text is stored or sent; an operational lookup failure
 preserves the completed original (fail-closed).
 
+Linked modifiers (order 056-a). When two proven contiguous modifiers
+share one fixed noun — the index phrase evidence positively supports
+both modifiers for the SAME anchored noun and the contiguity,
+protection and eligibility proofs all hold — they are reviewed as ONE
+group instead of independent targets: one exact original member at a
+time in source order over the same single-target wire, and the second
+call sees the approved first edit in its updated context. The group
+reserves BOTH of its existing review slots against the normal
+length-scaled allowance — if the group does not fit the remaining
+allowance it is skipped as a unit (its members are not reviewed
+individually, and its alarm is not reviewed through the ordinary
+route) — and unrelated work can still run within the allowance and
+the configured concurrency. The
+shared noun is never edited and the metadata keeps the exact original
+ranges. This adds no new option or default: it rides the existing
+`[grammar]` selection, the existing options and the existing budgets.
+With the explicit strict corpus check (`post_llm_verification =
+true`) and a linked group present, that answer's group reviews stay
+on the request-owning thread and share the existing request-local
+corpus connection and query budget; the process-wide reviewer
+concurrency across requests stays configured, and at the shipped
+default (corpus check off) independent groups of one answer can run
+concurrently.
+
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | exact boolean, default `false` | Selects the grammar route for the opt-in GaMS flow. |

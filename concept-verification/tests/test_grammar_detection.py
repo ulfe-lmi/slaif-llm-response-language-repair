@@ -14,19 +14,24 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import coleslaw_index  # noqa: E402
-from detector import tokenize  # noqa: E402
+from detector import Candidate, tokenize  # noqa: E402
 from grammar_detection import (  # noqa: E402
     GRAMMAR_LOOKUP_FAILED,
     GRAMMAR_SCORE,
     GrammarLookupError,
+    ModifierGroup,
+    derive_modifier_group,
     grammar_candidates,
+    modifier_options,
     rederive_grammar,
 )
 from protected import Interval  # noqa: E402
@@ -612,6 +617,235 @@ class GrammarRouteBoundaryTests(unittest.TestCase):
             ),
             (),
         )
+
+
+# ---------------------------------------------------------------------------
+# Order 056-a, R1: the pure two-modifier fixed-noun group proof.  The
+# proof reads the REAL COLESLAW phrase evidence (a tiny real SQLite
+# index, v1 layout), so the established supported-set policy itself
+# runs: compatible-agreement veto, lemma/POS ambiguity veto, the
+# repeated-attestation floor and the anchored-noun CNG match.
+# ---------------------------------------------------------------------------
+
+GROUP_TEXT = "To je modrega velikega kuča."
+# Frozen tokens: To(0,2) je(3,5) modrega(6,13) velikega(14,22) kuča(23,27).
+GROUP_ANCHOR = Candidate(14, 27, "velikega kuča", GRAMMAR_SCORE, {})
+
+
+def _group_index_db(
+    root: Path,
+    *,
+    anchor_cng: str = "Case=Gen|Gender=Masc|Number=Sing",
+    anchor_groups: int = 1,
+    anchor_pair_docs: int = 15,
+    anchor_pair_cng: str = "Case=Nom|Gender=Fem|Number=Sing",
+    lead_pair_docs: int = 8,
+    with_lead_pair: bool = True,
+) -> Path:
+    """Tiny real COLESLAW index: the observed pair (velikega/masc) x
+    (kuča/fem) has NO supported compatible agreement, and the
+    repeatedly attested pairs (velika, kuča) and (modra, kuča) agree
+    with the observed noun's supported morphology."""
+    db = root / "group-phrase-index.sqlite"
+    connection = sqlite3.connect(db)
+    connection.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE word_stats (form TEXT PRIMARY KEY, occurrences INTEGER,
+            documents INTEGER, groups INTEGER, upos TEXT, lemma TEXT, cng TEXT);
+        CREATE TABLE pair_stats (left_form TEXT, right_form TEXT,
+            occurrences INTEGER, documents INTEGER, left_lemma TEXT,
+            right_lemma TEXT, cng TEXT);
+        INSERT INTO meta VALUES
+            ('index_format', 'coleslaw-index'),
+            ('schema_version', '1');
+        INSERT INTO word_stats VALUES
+            ('kuča', 60, 12, 1, 'NOUN', 'kuča', 'Case=Nom|Gender=Fem|Number=Sing'),
+            ('modrega', 8, 3, 1, 'ADJ', 'moder', 'Case=Gen|Gender=Masc|Number=Sing');
+        """
+    )
+    connection.execute(
+        "INSERT INTO word_stats VALUES"
+        " ('velikega', 10, 3, ?, 'ADJ', 'velik', ?)",
+        (anchor_groups, anchor_cng),
+    )
+    connection.execute(
+        "INSERT INTO pair_stats VALUES"
+        " ('velika', 'kuča', 80, ?, 'velik', 'kuča', ?)",
+        (anchor_pair_docs, anchor_pair_cng),
+    )
+    if with_lead_pair:
+        connection.execute(
+            "INSERT INTO pair_stats VALUES"
+            " ('modra', 'kuča', 40, ?, 'moder', 'kuča',"
+            " 'Case=Nom|Gender=Fem|Number=Sing')",
+            (lead_pair_docs,),
+        )
+    connection.commit()
+    connection.close()
+    return db
+
+
+def _group(
+    index: object,
+    text: str = GROUP_TEXT,
+    anchor: Candidate = GROUP_ANCHOR,
+    tokens: list | None = None,
+    intervals: list = (),
+) -> object:
+    if tokens is None:
+        tokens = tokenize(text, list(intervals))
+    return derive_modifier_group(
+        text,
+        tokens,
+        list(intervals),
+        index,  # type: ignore[arg-type]
+        anchor,
+        DEFAULT_PROTECTION_POLICY,
+    )
+
+
+class ModifierGroupProofTests(unittest.TestCase):
+    """Order 056-a, R1: the proven group records exact original
+    offsets and BOTH members' proved options; every veto, ambiguity,
+    stale-input and non-lowercase case retains the established
+    ordinary route (None)."""
+
+    def _index(self, **kwargs: object) -> coleslaw_index.ColeslawIndex:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return coleslaw_index.ColeslawIndex(
+            _group_index_db(Path(temp.name), **kwargs)
+        )
+
+    def test_proven_group_records_offsets_and_proved_options(self) -> None:
+        group = _group(self._index())
+        self.assertIsInstance(group, ModifierGroup)
+        lead, exact = group.members
+        self.assertEqual(
+            (lead.token.start, lead.token.end, lead.token.text),
+            (6, 13, "modrega"),
+        )
+        self.assertEqual(lead.options, ("modra",))
+        self.assertEqual(
+            (exact.token.start, exact.token.end, exact.token.text),
+            (14, 22, "velikega"),
+        )
+        self.assertEqual(exact.options, ("velika",))
+        self.assertEqual(
+            (group.noun.start, group.noun.end, group.noun.text),
+            (23, 27, "kuča"),
+        )
+        # Source order: lead before exact, exact before the preserved
+        # (read-only) noun.
+        self.assertLess(lead.token.start, exact.token.start)
+        self.assertLess(exact.token.end, group.noun.start)
+
+    def test_modifier_options_filters_same_noun_surface(self) -> None:
+        index = self._index()
+        self.assertEqual(modifier_options("velikega", "kuča", index), ("velika",))
+        self.assertEqual(modifier_options("modrega", "kuča", index), ("modra",))
+        # An unattested noun surface yields no anchored-noun proof.
+        self.assertEqual(modifier_options("velikega", "dom", index), ())
+        with self.assertRaises(TypeError):
+            modifier_options(None, "kuča", index)  # type: ignore[arg-type]
+
+    def test_compatible_agreement_keeps_ordinary_route(self) -> None:
+        index = self._index(anchor_cng="Case=Nom|Gender=Fem|Number=Sing")
+        self.assertIsNone(_group(index))
+
+    def test_ambiguous_lemma_pos_keeps_ordinary_route(self) -> None:
+        index = self._index(anchor_groups=2)
+        self.assertIsNone(_group(index))
+
+    def test_pair_below_repeated_attestation_keeps_ordinary_route(self) -> None:
+        index = self._index(anchor_pair_docs=1)
+        self.assertIsNone(_group(index))
+
+    def test_pair_cng_mismatch_is_not_the_anchored_noun(self) -> None:
+        index = self._index(anchor_pair_cng="Case=Gen|Gender=Fem|Number=Sing")
+        self.assertIsNone(_group(index))
+
+    def test_missing_lead_evidence_keeps_ordinary_route(self) -> None:
+        index = self._index(with_lead_pair=False)
+        self.assertIsNone(_group(index))
+
+    def test_no_preceding_modifier_keeps_ordinary_route(self) -> None:
+        index = self._index()
+        # A preceding token with no anchored-noun proof.
+        anchor = Candidate(6, 19, "velikega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(
+            _group(index, text="To je velikega kuča.", anchor=anchor)
+        )
+        # No preceding token at all.
+        anchor = Candidate(0, 13, "velikega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(
+            _group(index, text="velikega kuča.", anchor=anchor)
+        )
+
+    def test_unproved_contiguity_keeps_ordinary_route(self) -> None:
+        index = self._index()
+        # A two-space gap is not proved single-space contiguity.
+        text = "To je modrega  velikega kuča."
+        anchor = Candidate(15, 28, "velikega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(_group(index, text=text, anchor=anchor))
+        # A protected gap is rejected by the existing open-gap proof.
+        self.assertIsNone(
+            _group(index, intervals=[Interval(13, 14, "test")])
+        )
+        self.assertIsNone(
+            _group(index, intervals=[Interval(22, 23, "test")])
+        )
+
+    def test_protected_overlap_rejected_even_with_stale_tokens(self) -> None:
+        index = self._index()
+        tokens = tokenize(GROUP_TEXT, [])  # derived before the interval
+        # Protection overlapping a member span (NOT a gap): only the
+        # direct region rejection catches it.
+        self.assertIsNone(
+            _group(index, tokens=tokens, intervals=[Interval(6, 9, "test")])
+        )
+        self.assertIsNone(
+            _group(index, tokens=tokens, intervals=[Interval(25, 27, "test")])
+        )
+        # A stale token whose slice no longer equals the original text.
+        stale = list(tokens)
+        stale[2] = replace(stale[2], text="stale")
+        self.assertIsNone(_group(index, tokens=stale))
+
+    def test_stale_or_partial_anchor_keeps_ordinary_route(self) -> None:
+        index = self._index()
+        stale = Candidate(14, 27, "stale text", GRAMMAR_SCORE, {})
+        self.assertIsNone(_group(index, anchor=stale))
+        partial = Candidate(18, 27, "likega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(_group(index, anchor=partial))
+        triple = Candidate(6, 27, "modrega velikega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(_group(index, anchor=triple))
+
+    def test_non_lowercase_unit_abstains(self) -> None:
+        index = self._index()
+        # Titlecase lead: the phrase evidence qualifies lowercase
+        # only - abstain, keep the established ordinary route.
+        anchor = Candidate(14, 27, "velikega kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(
+            _group(index, text="To je Modrega velikega kuča.", anchor=anchor)
+        )
+        # Titlecase noun: same abstention.
+        anchor = Candidate(14, 27, "velikega Kuča", GRAMMAR_SCORE, {})
+        self.assertIsNone(
+            _group(index, text="To je modrega velikega Kuča.", anchor=anchor)
+        )
+
+    def test_lookup_failure_is_fail_closed(self) -> None:
+        class _FailingIndex:
+            def phrase(self, left: str, right: str) -> tuple[str, ...]:
+                raise sqlite3.OperationalError("boom")
+
+        tokens = tokenize(GROUP_TEXT, [])
+        with self.assertRaises(GrammarLookupError):
+            _group(_FailingIndex(), tokens=tokens)
+        with self.assertRaises(GrammarLookupError):
+            modifier_options("velikega", "kuča", _FailingIndex())
 
 
 if __name__ == "__main__":
