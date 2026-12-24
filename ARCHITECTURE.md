@@ -628,6 +628,24 @@ distribution. Comparisons require compatible source scope, normalization and
 units. The real statistics are external CC BY-SA 4.0 data, not bundled; see
 [INSTALL.md](INSTALL.md#statistics-licence-and-exact-downloads).
 
+Explicit full-vocabulary unigram profile (order 055-a). The operator
+prepare path selects the unigram member by an exact finite profile key
+(shipped default legacy): the legacy short-vocabulary build keeps the
+pre-055-a CLI output, meta and counts byte-identical, while the explicit
+full profile ingests the complete lowercase-forms member of the SAME
+pinned archive under distinct finite member and row caps, strict CRLF,
+the pinned header/marker, explicit Unicode casefold keys (the runtime's
+query space) and finite normalized SQLite INTEGER counts (addition
+overflow refuses cleanly), recording provenance (source profile,
+normalization, row and distinct totals). Each successful full artifact is
+created atomically in a unique operator-owned sibling temporary path —
+verified for count sanity, integrity and integer typeof before an atomic
+rename — never overwriting a pre-existing runtime index, never following
+an output symlink (even a dangling one), and refusing an output that
+resolves to either input archive by path or inode. Old indexes open and
+read unchanged; the table above, the n-gram member identity and the
+censoring policy are unchanged, and no corpus bytes are committed.
+
 ## 9. CPU detection and target selection
 
 The runtime detector (`runtime_detection.py`) runs in the **`local-context`**
@@ -763,6 +781,21 @@ content-free `GRAMMAR_LOOKUP_FAILED` / `FOREIGN_TOOL_FAILED` labels: the exact
 completed original, zero review calls.  The default (both routes disabled)
 keeps every detector call byte-identical to the pre-051-a path, and the
 selection, cap and non-overlap semantics are unchanged.
+
+Agreement-aware option ranking (order 055-a). Under a schema-v2 index, a
+single-word COLESLAW candidate that is a modifier with EXACT one open
+single-space adjacency to a head noun having exactly one supported
+Case/Gender/Number reading prefers, before its existing close-spelling
+list, up to four positively attested compatible inflections of its own
+one supported lemma (the index's own inflection rows at positive
+attestation; the deterministic option ordering and ceiling are
+unchanged), with the head's reading recorded as provenance. An
+already-compatible source (detected from the source's actual analyses
+before the inflection query), a competing head role or lemma, a head with
+multiple complete readings, a v1 index, or a two-word target carrying only
+its word/phrase options abstains and keeps the existing options; no
+context parser or grammar generation changes, and the GaMS wire shape is
+unchanged.
 
 ## 10. Isolated Qwen review
 
@@ -928,6 +961,29 @@ linguistic reliability may be lower. The evidence routes and the strict
 support formula below (R3–R5) are not consulted in that mode, because no
 corpus comparison is made. The detector and its corpus eligibility, and the
 no-suspicion zero-call semantics, are unchanged in both modes.
+
+Fixed proposal safeguards, independent of the verification mode (order
+055-a). Two structural guards run on EVERY individually accepted proposal,
+with the legacy corpus veto enabled or disabled. (1) The agreement
+topology guard: for a proven COLESLAW agreement-phrase or grammar-route
+inflection target the replacement must keep the exact original token
+topology — the agreement phrase keeps its proved noun byte-identical, its
+two-token count, and its membership in the pair's attested options, and
+the grammar route keeps its exact token count — so a malicious or mistaken
+fragment (for example a bare adjective for a two-word phrase) is refused
+with the fixed content-free `proposal-topology-rejected` label while a
+validated full phrase or exact scoped modifier fix stays eligible and
+neighboring unrelated accepted edits remain; no length-changing lexical
+repair outside the agreement routes is prohibited. (2) The single-word
+lexical gate: an accepted ordinary single-word replacement whose original
+is an attested Slovenian-known word (positive `EXACT` unigram plus the
+actual foreign batch scan's known proof of this request) is proven only by
+a positively attested same-lemma form (both words under a common
+lemma/POS in the v2 index) or exact comparable context evidence; anything
+else — including a replacement that invalidates the attested word — is
+refused with the fixed content-free `proposal-evidence-unproven` label.
+Every other candidate shape is out of scope, absent evidence is never an
+implicit veto, and no tool is spawned.
 
 Before any contextual route, **every replacement word needs an `EXACT` positive
 unigram**; a missing, unknown or nonpositive replacement unigram declines
@@ -1562,3 +1618,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Two runtime corrections in the existing opt-in routes. (1) Composed-result domain recheck (grammar AND foreign): the recheck hook now receives the record's IMMUTABLE identity alongside the exact rebased slice of the composed validation view, so the route dispatch keys off that identity and never re-searches records by coordinate, where the rebased bounds differ from the original bounds once an earlier length-changing edit is composed (the proven StopIteration under the actual RepairEngine with an earlier shrinking or expanding edit plus a later domain candidate); the exact-slice re-derivation, the failure boundaries and the rejection-with-group semantics are unchanged. (2) Foreign-route dictionary verdicts: the pure dictionary-KNOWN checks of one scan are batched into finite source-ordered chunks per dictionary in Hunspell list mode under the SAME one shared scan deadline, with a bounded temporary-file stdin and a bounded stdout reader enforcing the remaining deadline (an over-bound capture is a truncated verdict, never an unbounded buffer or a silent slice); the strict parse accepts only exact deduplicated input units validated against the current chunk; list mode accepts exit 0 only, so the real tool's missing-dictionary exit-1-with-empty-stdout is the tool failure, never an all-known verdict; a legal token unsafe for the line-based bulk protocol keeps the existing single-word analyze call under the same shared deadline; the Apertium hbs-slv translation, the spelling gate, the per-occurrence case adaptation, the option order, the four-option bound, the per-scan cache and every fail-closed boundary are unchanged. |
 | Preserved | The runtime defaults (both routes shipped `false`), the selectors, the config keys and the startup validation; detection, selection, acceptance, budgets, envelopes and failure semantics outside the two corrections; the single-input analyze runner and the Apertium stage runner byte-semantics; the exact original edits and the cancellation/operational-error semantics; the pinned Pandoc 3.7.0.2; historical revision records 18.1-18.17, PLAN/CRITICAL and every unrelated default. |
 | Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; the focused engine regressions for the shrinking and expanding preceding edits (intended exact applied edits, no exception) and the composed re-derivation veto (the rebased-slice refusal preserves the surviving edits and the immutable original), the focused foreign suite for the strict bulk protocol (corrupted, partial, over-bound and missing-dictionary output, per-surface case adaptation, joiner fallback, bulk-versus-legacy parity with fewer dictionary subprocesses), the re-scripted shared-deadline budget tests, and the real-tool evidence under the qualified local Hunspell/Apertium (transport, a short Croatian conversion, verdict and candidate parity, fewer subprocess calls, and an isolated medium-length scan under the existing 10-second deadline) are actual and source-bound; final CI recorded independently. No future pass claim. |
+
+### 18.19 Current revision (2.17, 2026-12-24)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `2cafbc49e54e3f20a39bf685c41299a796be9b15` |
+| Prior architecture | 2.16, SHA-256 `96ca2129c1b6abdcb37fa86a8e904040f79c44052b3d186c1316ac783f8500f0` |
+| Authority and class | Owner: the five authorized Trubar improvements (order 055-a; provenance H: owner authorized the Trubar improvements, A: exact-span protected repair and isolated bounded review per sections 8, 9 and 11, E: the private probe parsed 5,593,845 input rows into 4,220,226 canonical keys with explicit development-set coverage loss from full counts alone, controlled Titan 2 results deleted a phrase head and altered valid spelling, and actual local Slovene dictionary comparisons support a narrow known-word spelling gate). D0 reversible in-scope change with exact original span and safe abstention. |
+| Bounded change | (1) The operator prepare path gains an explicit finite unigram profile selection (the shipped default legacy build byte-identical to the pre-055-a CLI, meta and counts): the full profile ingests the complete lowercase-forms member of the SAME pinned archive under distinct finite member and row caps, strict CRLF, the pinned header/marker, explicit Unicode casefold keys, finite normalized SQLite INTEGER counts with clean overflow refusal, recorded provenance, atomic publication (unique operator-owned sibling temporary verified for count sanity, integrity and integer typeof before an atomic rename), output-symlink refusal including dangling, and self-source output refusal by path or inode; old indexes open and read unchanged (§8). (2) A fixed proposal-topology guard, independent of post_llm_verification, requires a replacement appropriate to the exact proved agreement target — the COLESLAW agreement phrase keeps its proved noun byte-identical, its two-token count and its membership in the pair's attested options, and the grammar route keeps its exact token count — refusing a fragment (for example a bare adjective) with the fixed content-free proposal-topology-rejected label while a validated full phrase or exact scoped modifier fix stays eligible, neighboring unrelated accepted edits remain, and no length-changing lexical repair outside the agreement routes is prohibited (§11). (3) A fixed single-word lexical gate refuses an accepted ordinary single-word replacement of an attested Slovenian-known word that is proven neither by a positively attested same-lemma form nor by exact comparable context evidence, with the fixed content-free proposal-evidence-unproven label; every other candidate shape is out of scope and absent evidence is never an implicit veto (§11). (4) Under a schema-v2 index, a single-word COLESLAW modifier with exact one open single-space adjacency to an unambiguous one-reading head noun prefers up to four positively attested compatible same-lemma inflections before its close-spelling list, with the head's reading recorded as provenance and abstention on ambiguity, already-compatible source, v1 index or a two-word target with only word/phrase options (§9). |
+| Preserved | The legacy build CLI output, meta and counts byte-identical; every structural acceptance guard, both verification modes and their labels, the review budgets, envelopes and failure semantics; the GaMS wire shape and all authorization/timeout invariants; the n-gram member identity and the censoring policy; the shipped opt-in defaults; the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.18, PLAN/CRITICAL and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; the focused importer suite (synthetic pinned-identity archives, legacy parity, full casefold keys, invalid-row matrix, atomicity, dangling symlink, self-source and overflow fail-clean), the COLESLAW detection and real-listener integration suites including the bare-adjective fragment regression, and the concept/runtime-corpus suites are actual and source-bound under the pinned Pandoc; the actual full source build on the operator-owned private path (4,220,226 distinct unigrams, 5,593,845 rows, integrity ok, zero non-integer counts, SHA-256 matching the private probe index) is independently qualified. final CI recorded independently. No future pass claim. |

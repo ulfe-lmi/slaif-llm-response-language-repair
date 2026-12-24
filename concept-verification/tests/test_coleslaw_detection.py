@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import coleslaw_index  # noqa: E402
 from protected import Interval  # noqa: E402
 from runtime_detection import (  # noqa: E402
     COLESLAW_LOOKUP_FAILED,
@@ -59,16 +60,31 @@ class FakeCorpus:
 
 
 class RecordingIndex:
-    """A controlled fake COLESLAW index with attested lookups."""
+    """A controlled fake COLESLAW index with attested lookups.
+
+    Order 055-a, R5 adds the schema-v2 surface (``schema_version``,
+    ``analyses``, ``inflections``); all defaults keep the historical
+    shape - no analyses rows, so the agreement-inflation gate
+    abstains and the legacy options stay byte-identical."""
 
     def __init__(
         self,
         phrases: dict[tuple[str, str], tuple[str, ...]] = (),
         words: dict[str, tuple[str, ...]] = (),
+        schema_version: int = 2,
+        analyses: dict[str, tuple[object, ...]] = (),
+        inflections: dict[tuple[str, str, str, str, str], tuple[str, ...]] = (),
     ) -> None:
         self.phrases = dict(phrases)
         self.words = dict(words)
+        self._schema_version = schema_version
+        self._analyses = dict(analyses)
+        self._inflections = dict(inflections)
         self.calls: list[tuple[str, str, str]] = []
+
+    @property
+    def schema_version(self) -> int:
+        return self._schema_version
 
     def phrase(self, left: str, right: str) -> tuple[str, ...]:
         self.calls.append(("phrase", left, right))
@@ -77,6 +93,32 @@ class RecordingIndex:
     def word(self, form: str) -> tuple[str, ...]:
         self.calls.append(("word", form, ""))
         return self.words.get(form, ())
+
+    def analyses(self, form: str) -> tuple[object, ...]:
+        self.calls.append(("analyses", form, ""))
+        return tuple(self._analyses.get(form, ()))
+
+    def inflections(
+        self,
+        lemma: str,
+        upos: str,
+        *,
+        case: str | None = None,
+        gender: str | None = None,
+        number: str | None = None,
+        verbform: str | None = None,
+        min_occurrences: int = 2,
+        limit: int = 4,
+    ) -> tuple[tuple[str, tuple, int], ...]:
+        self.calls.append(("inflections", lemma, upos))
+        if case is None or gender is None or number is None:
+            return ()
+        return tuple(
+            (form, (case, gender, number, None, None), 1)
+            for form in self._inflections.get(
+                (lemma, upos, case, gender, number), ()
+            )
+        )
 
 
 TEXT = "Sprejeto je novo zakon in zakn drugi."
@@ -477,6 +519,228 @@ class LookupBoundaryTests(unittest.TestCase):
             TEXT, FakeCorpus(KNOWN), [], mode="local-context", maximum=4, coleslaw=index
         )
         self.assertIsInstance(candidates, list)
+
+
+def _analysis(form: str, lemma: str, upos: str, case: str | None,
+              gender: str | None, number: str | None) -> object:
+    """One real :class:`LemmaForm` row (the structure the detector
+    consumes) for a controlled R5 fixture."""
+    return coleslaw_index.LemmaForm(
+        form, lemma, upos, case, gender, number, None, None, 1, 1
+    )
+
+
+AGREE_TEXT = "To je spornega odločbe."
+AGREE_KNOWN = {"to", "je", "odločbe"}
+# Only "spornega" is UNAVAILABLE; "odločbe" is the known head noun.
+
+
+class InflectionOptionTests(unittest.TestCase):
+    """Order 055-a, R5: single-word modifier options prefer the
+    positively attested compatible same-lemma forms of a schema v2
+    index; every abstention keeps the existing options exactly."""
+
+    def _index(self, **kwargs: object) -> RecordingIndex:
+        return RecordingIndex(words={"spornega": ("sporenee",)}, **kwargs)
+
+    def _single(self, candidates: list) -> object:
+        singles = [c for c in candidates if c.text == "spornega"]
+        self.assertEqual(len(singles), 1)
+        return singles[0]
+
+    def test_inflection_forms_first_then_spelling(self) -> None:
+        index = self._index(
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne", "spori"),
+            },
+        )
+        candidates = detect(
+            AGREE_TEXT, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        single = self._single(candidates)
+        self.assertEqual(
+            single.evidence.get("coleslaw_suggestions"),
+            ("sporne", "spori", "sporenee"),
+        )
+        # R5 provenance: the head word and the exact head CNG.
+        self.assertEqual(
+            single.evidence.get("coleslaw_head"),
+            ("odločbe", "Gen", "Fem", "Sing"),
+        )
+
+    def test_ambiguous_head_cng_keeps_existing_options(self) -> None:
+        index = self._index(
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                    _analysis("odločbe", "odločba", "NOUN", "Loc", "Fem", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne",),
+            },
+        )
+        candidates = detect(
+            AGREE_TEXT, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        single = self._single(candidates)
+        self.assertEqual(
+            single.evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", single.evidence)
+        self.assertFalse(
+            [c for c in index.calls if c[0] == "inflections"]
+        )
+
+    def test_competing_head_role_keeps_existing_options(self) -> None:
+        index = self._index(
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                    _analysis("odločbe", "odločiti", "VERB", "None", "None", "None"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne",),
+            },
+        )
+        candidates = detect(
+            AGREE_TEXT, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        single = self._single(candidates)
+        self.assertEqual(
+            single.evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", single.evidence)
+
+    def test_ambiguous_modifier_lemma_keeps_existing_options(self) -> None:
+        index = self._index(
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                    _analysis("spornega", "sporenka", "NOUN", "Gen", "Fem", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne",),
+            },
+        )
+        candidates = detect(
+            AGREE_TEXT, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        single = self._single(candidates)
+        self.assertEqual(
+            single.evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", single.evidence)
+
+    def test_already_compatible_source_abstains_before_query(self) -> None:
+        # The source's OWN attested CNG already agrees with the head,
+        # and the (deliberately narrow) inflection answer does not
+        # contain the source form: the compatible reading must be
+        # detected from the source analyses, never hidden by the
+        # top-four truncation.
+        index = RecordingIndex(
+            words={"sporne": ("sporenee",)},
+            analyses={
+                "sporne": (
+                    _analysis("sporne", "sporen", "ADJ", "Gen", "Fem", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("spori",),
+            },
+        )
+        text = "To je sporne odločbe."
+        candidates = detect(
+            text, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        singles = [c for c in candidates if c.text == "sporne"]
+        self.assertEqual(len(singles), 1)
+        self.assertEqual(
+            singles[0].evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", singles[0].evidence)
+        self.assertFalse(
+            [c for c in index.calls if c[0] == "inflections"]
+        )
+
+    def test_v1_index_keeps_existing_options(self) -> None:
+        index = self._index(
+            schema_version=1,
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                ),
+                "odločbe": (
+                    _analysis("odločbe", "odločba", "NOUN", "Gen", "Fem", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne",),
+            },
+        )
+        candidates = detect(
+            AGREE_TEXT, FakeCorpus(AGREE_KNOWN), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        single = self._single(candidates)
+        self.assertEqual(
+            single.evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", single.evidence)
+        # v1/word-phrase-only: the v2 surface is never consulted.
+        self.assertFalse([c for c in index.calls if c[0] == "analyses"])
+        self.assertFalse([c for c in index.calls if c[0] == "inflections"])
+
+    def test_no_head_adjacency_keeps_existing_options(self) -> None:
+        index = self._index(
+            analyses={
+                "spornega": (
+                    _analysis("spornega", "sporen", "ADJ", "Gen", "Masc", "Sing"),
+                ),
+            },
+            inflections={
+                ("sporen", "ADJ", "Gen", "Fem", "Sing"): ("sporne",),
+            },
+        )
+        # "spornega" is the final token: no next unit at all.
+        text = "To je spornega."
+        candidates = detect(
+            text, FakeCorpus({"to", "je"}), [],
+            mode="local-context", maximum=4, coleslaw=index,
+        )
+        singles = [c for c in candidates if c.text == "spornega"]
+        self.assertEqual(len(singles), 1)
+        self.assertEqual(
+            singles[0].evidence.get("coleslaw_suggestions"), ("sporenee",)
+        )
+        self.assertNotIn("coleslaw_head", singles[0].evidence)
 
 
 if __name__ == "__main__":

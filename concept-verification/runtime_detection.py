@@ -311,7 +311,9 @@ _COLESLAW_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def _coleslaw_lookup(index: ColeslawIndex, method: str, *args: str) -> object:
+def _coleslaw_lookup(
+    index: ColeslawIndex, method: str, *args: str, **kwargs: object
+) -> object:
     """One bounded index lookup with the fail-closed operational
     boundary (order 050-a, R3): a valid return (including an empty
     abstention) is passed through unchanged; one of the EXPLICIT
@@ -320,13 +322,114 @@ def _coleslaw_lookup(index: ColeslawIndex, method: str, *args: str) -> object:
     content-free :class:`ColeslawLookupError` - the exception
     content, the input and the index are never echoed.  No other
     exception type is caught: a non-operational failure propagates
-    instead of being disguised as an abstention."""
+    instead of being disguised as an abstention.  Order 055-a, R5:
+    the schema-v2 ``analyses`` and ``inflections`` methods share the
+    exact same boundary."""
     try:
         if method == "phrase":
             return index.phrase(args[0], args[1])
+        if method == "analyses":
+            return index.analyses(args[0])
+        if method == "inflections":
+            return index.inflections(*args, **kwargs)
         return index.word(args[0])
     except _COLESLAW_LOOKUP_ERRORS:
         raise ColeslawLookupError(COLESLAW_LOOKUP_FAILED) from None
+
+
+def _agreement_inflection_options(
+    text: str,
+    tokens: list[Token],
+    intervals: list[Interval],
+    policy: ProtectionPolicy,
+    index: ColeslawIndex,
+    position: int,
+) -> tuple[tuple[str, ...], tuple[str, str, str, str]] | None:
+    """Order 055-a, R5: the positively attested compatible same-lemma
+    forms for ONE single-word modifier candidate, or ``None`` when the
+    narrow gate does not fully hold (the existing close-spelling
+    options are then kept unchanged - abstention, never invention).
+
+    The gate: schema v2 (a v1/word-phrase-only index keeps the
+    existing options); the candidate is a lowercase lexical unit with
+    EXACTLY one open single-space adjacency to the next unit, which
+    itself passes the phrase-side gate (the head side); the head's
+    attested analyses are exactly ONE supported reading - one
+    (lemma, NOUN) pair with one full supported (case, gender,
+    number) (a competing material non-noun role or lemma abstains);
+    the candidate's attested analyses are exactly one (lemma, ADJ)
+    pair; its own attested CNG already matching the head abstains
+    before the limited query; and that lemma has at least one
+    positively attested form agreeing with the head CNG.  Every lookup rides the existing
+    :data:`_COLESLAW_LOOKUP_ERRORS` boundary."""
+    if position < 0 or position + 1 >= len(tokens):
+        return None
+    tok = tokens[position]
+    head = tokens[position + 1]
+    # A v1-shaped double may lack the property entirely: default to
+    # the non-v2 abstention, never an attribute fault.
+    if getattr(index, "schema_version", 1) != 2:
+        return None
+    if not is_lexical_unit(tok.text) or tok.text != tok.text.casefold():
+        return None
+    # Exactly ONE ASCII space, and the gap is open (the shared
+    # protected-interval proof), exactly as the phrase side.
+    if text[tok.end : head.start] != " " or not _between_is_open(
+        tok, head, intervals
+    ):
+        return None
+    if not _coleslaw_phrase_unit(text, head, policy):
+        return None
+    source_analyses = _coleslaw_lookup(index, "analyses", tok.text)
+    pairs = {(item.lemma, item.upos) for item in source_analyses}
+    if len(pairs) != 1:
+        return None
+    (lemma, upos), = pairs
+    if upos != "ADJ":
+        return None
+    head_analyses = _coleslaw_lookup(index, "analyses", head.text)
+    # ONE supported head reading: a competing material role (any
+    # non-noun UPOS) or a competing lemma is a full abstention.
+    head_pairs = {(item.lemma, item.upos) for item in head_analyses}
+    if len(head_pairs) != 1:
+        return None
+    (_head_lemma, head_upos), = head_pairs
+    if head_upos != "NOUN":
+        return None
+    # ... and exactly one complete supported (case, gender, number).
+    cngs = {
+        (item.case, item.gender, item.number)
+        for item in head_analyses
+        if item.case and item.gender and item.number
+    }
+    if len(cngs) != 1:
+        return None
+    (case, gender, number), = cngs
+    # An already-compatible source is detected from the ACTUAL source
+    # analyses BEFORE the limited inflection query, so the top-four
+    # truncation can never conceal its valid reading.
+    source_cngs = {
+        (item.case, item.gender, item.number)
+        for item in source_analyses
+        if item.upos == "ADJ" and item.case and item.gender and item.number
+    }
+    if (case, gender, number) in source_cngs:
+        return None
+    inflections = _coleslaw_lookup(
+        index,
+        "inflections",
+        lemma,
+        "ADJ",
+        case=case,
+        gender=gender,
+        number=number,
+        min_occurrences=1,
+        limit=COLESLAW_MAX_SUGGESTIONS,
+    )
+    forms = tuple(item[0] for item in inflections)
+    if not forms:
+        return None
+    return forms, (head.text, case, gender, number)
 
 
 def _apply_coleslaw(
@@ -413,6 +516,12 @@ def _apply_coleslaw(
         ]
     # Close-spelling alternatives for every remaining single-word
     # suspicious candidate (deterministic order, bounded lookups).
+    # Order 055-a, R5: a single-word modifier with a stably identified
+    # head noun prefers up to four positively attested compatible
+    # same-lemma inflections (schema v2) BEFORE the existing
+    # close-spelling list; every other case keeps the existing
+    # options exactly.
+    token_position = {(t.start, t.end): i for i, t in enumerate(tokens)}
     refreshed: list[Candidate] = []
     for item in candidates:
         if item.evidence.get("context_phrase") is True:
@@ -421,14 +530,33 @@ def _apply_coleslaw(
         if item.evidence.get("coleslaw_phrase") is True:
             refreshed.append(item)
             continue
-        alternatives = _clean_coleslaw_suggestions(
+        spelling = _clean_coleslaw_suggestions(
             _coleslaw_lookup(index, "word", item.text), item.text
         )
+        injected = _agreement_inflection_options(
+            text,
+            tokens,
+            intervals,
+            policy,
+            index,
+            token_position.get((item.start, item.end), -1),
+        )
+        if injected is not None:
+            inflection_forms, head_provenance = injected
+            alternatives = _clean_coleslaw_suggestions(
+                inflection_forms + tuple(spelling), item.text
+            )
+        else:
+            alternatives = spelling
         if not alternatives:
             refreshed.append(item)
             continue
         evidence = dict(item.evidence)
         evidence["coleslaw_suggestions"] = alternatives
+        if injected is not None:
+            # R5 provenance: the head word and the exact CNG whose
+            # agreement produced the inflection-first order.
+            evidence["coleslaw_head"] = head_provenance
         refreshed.append(
             Candidate(item.start, item.end, item.text, item.score, evidence)
         )
