@@ -56,8 +56,9 @@ pilot corpus, pretraining benchmark or human evaluation dataset.
    proofreading or alternative spellings. Pin the decoding settings and log
    the actual model revisions, backend precision and supported seed settings.
    A catalog label alone cannot verify precision. Keep the final answer
-   exactly as returned, including whitespace. Exclude reasoning and tool
-   output. Count failures and incomplete generations separately.
+   exactly as returned, including whitespace. Use the final answer as the
+   detector input. Preserve the full exchange in the private archive. Count
+   failures and incomplete generations separately.
 4. **Run the real detector.** Reuse the [repair engine](../concept-verification/proxy.py)
    and [review policy](../concept-verification/repair-proxy.toml).
    Pin the proxy commit, Pandoc, index hashes, optional routes, call budget
@@ -185,11 +186,30 @@ and resolved parameters alongside each run.
 | Training export | One user and one assistant message per row, joined to the ledger by a separate row map |
 | Run manifest | File hashes, split counts, duplicate exclusions, language resource versions, training settings, base revision, adapter and served model hashes |
 
-Keep examples, responses, model weights and indexes out of Git and ordinary
-logs. Store approved data privately with restricted access. Never retain
-authorization headers, credentials or model reasoning. Commit a completed
-record before acknowledging its job. Resume by stable task, model and
-configuration identity so retries cannot multiply training rows.
+### Archive every model exchange
+
+Keep a private archive of every experiment request and response from both
+Qwen generators, Mistral and every GaMS variant used for training checks,
+direct evaluation or proxy replay. Include labeling, verification, dispute
+resolution and final scoring. Capture the full request body, the raw
+response body or ordered stream events, and the final extracted result.
+Retain reasoning, tool events, usage and other metadata whenever the API
+returns them. Preserve partial output, malformed replies, cancellations,
+timeouts and every retry. When an attempt has no response, record its
+failure and any bytes received.
+
+Give each attempt its own ID and link it to the task, answer, target,
+split, model revision, parameters and retry chain. Record timing and
+outcome so the parsed dataset can be rebuilt from the archive. Persist
+requests at dispatch and response data as it arrives. Resume by stable
+job identity and retain all attempts while deduplicating training rows.
+
+Store the archive in restricted private storage with checksummed manifests
+and backups. Omit credentials and authorization headers. Apply the sealed
+test split’s access restrictions to its raw exchanges and derived results.
+Keep raw exchanges, datasets, model weights and indexes out of Git and
+ordinary logs. The trainer export contains only the approved user and
+assistant messages and separate metadata.
 
 ### First release
 
