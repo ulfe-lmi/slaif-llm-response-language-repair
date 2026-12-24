@@ -394,10 +394,12 @@ class ForeignRouteTests(_ForeignHarness, unittest.TestCase):
             [("prijevod-nik", ("prevodnik",))],
         )
         modes = [line.split("|")[0] for line in self.log_lines()]
-        # to/je/tu are unknown to the HR dictionary, so the SL list
-        # call is skipped and the joiner word uses two analyze calls
-        # (HR known, SL unknown) plus the Apertium pipeline.
-        self.assertEqual(modes.count("-l"), 1)
+        # to/je/tu are unknown to the HR dictionary, but the SL list
+        # call still runs over EVERY unique eligible alphabetic word
+        # (order 055-a, R4: two list calls, one per dictionary); the
+        # joiner word keeps its two analyze calls (HR known, SL
+        # unknown) plus the Apertium pipeline.
+        self.assertEqual(modes.count("-l"), 2)
         self.assertEqual(modes.count("-a"), 2)
 
     def test_batch_verdict_parity_with_legacy_per_word(self) -> None:

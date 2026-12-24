@@ -1099,6 +1099,197 @@ class _PreparedCandidate:
     right_bounds: tuple[int, int] | None
 
 
+# Fixed content-free reason label for an individually accepted
+# proposal whose replacement topology is not appropriate to the exact
+# proved agreement target (order 055-a, R3): the content-free label is
+# the only thing that may reach traces or reports.
+PROPOSAL_TOPOLOGY_REJECTED = "proposal-topology-rejected"
+
+
+def _proposal_topology_violated(
+    candidate: Candidate,
+    replacement: str,
+) -> bool:
+    """Order 055-a, R3: the fixed proposal-topology guard for the
+    proven agreement targets - pure structural work on the exact
+    original slice, no corpus query and no tool spawn.
+
+    * A legacy COLESLAW agreement-phrase candidate (order 050-a) is
+      proven to change ONLY the adjective side of the pair (the index
+      offers the same noun in every alternative): the replacement must
+      keep the EXACT two-token topology, keep the identical proved
+      noun surface (the pair's second unit, byte-for-byte) and remain
+      a member of the pair's attested option set.
+    * A demonstrated grammar-route candidate keeps its exact token
+      topology (the route's structural re-bounding allows a supported
+      same-lemma inflection of ANY unit, including the noun, but never
+      a different token count); its attested-option membership stays
+      the existing positively re-derived composed recheck.
+    * Every other candidate (legacy word/phrase alarms, the foreign
+      single-word route) is untouched: no length-changing lexical
+      repair outside the agreement routes is prohibited.
+
+    An unprovable target shape (missing/short unit list) is a
+    violation - fail-closed, never a guessed topology.
+    """
+    evidence = candidate.evidence
+    if evidence.get("coleslaw_phrase") is True:
+        units = evidence.get("units")
+        if not isinstance(units, (list, tuple)) or len(units) != 2:
+            return True
+        words = replacement.split()
+        if len(words) != 2 or words[1] != units[1]:
+            return True
+        options = evidence.get("coleslaw_suggestions")
+        return not (
+            isinstance(options, (list, tuple)) and replacement in options
+        )
+    if evidence.get("grammar_route") is not None:
+        units = evidence.get("grammar_units")
+        if not isinstance(units, (list, tuple)) or not units:
+            return True
+        return len(replacement.split()) != len(units)
+    return False
+
+
+# Fixed content-free reason label for an individually accepted
+# ordinary single-word proposal whose replacement is not supported
+# by the existing evidence for an attested Slovenian-known word
+# (order 055-a, R4 individual approval): the content-free label is
+# the only thing that may reach traces or reports.
+PROPOSAL_EVIDENCE_UNPROVEN = "proposal-evidence-unproven"
+
+
+def _evidence_count(evidence: object) -> int | None:
+    """The stored count when the evidence record is EXACT (a known
+    zero included); UNAVAILABLE/CENSORED records and non-records
+    prove nothing.  Accepts both the detector's already-gathered
+    evidence dicts (``asdict`` shape) and the ``Evidence``
+    dataclass instances the live corpus reads return (order
+    055-a, R4 review)."""
+    if isinstance(evidence, dict):
+        state = evidence.get("state")
+        count = evidence.get("count")
+    else:
+        state = getattr(evidence, "state", None)
+        count = getattr(evidence, "count", None)
+    if state != "EXACT" or type(count) is not int or count < 0:
+        return None
+    return count
+
+
+def _same_lemma_attested(index: object, original: str, replacement: str) -> bool:
+    """True when BOTH words are positively attested in the v2 index
+    under a common (lemma, UPOS) group - the supported same-lemma
+    form proof (order 055-a, R4).  A word without any attested row
+    proves nothing; no form is invented."""
+    original_groups = {
+        (row.lemma, row.upos) for row in index.analyses(original)  # type: ignore[attr-defined]
+    }
+    if not original_groups:
+        return False
+    return any(
+        (row.lemma, row.upos) in original_groups
+        for row in index.analyses(replacement)  # type: ignore[attr-defined]
+    )
+
+
+def _comparable_context_supported(
+    corpus: RuntimeCorpus,
+    original: str,
+    rep: str,
+    left: str | None,
+    right: str | None,
+) -> bool:
+    """Exact comparable context evidence in the acceptance path's
+    fixed evaluation order (order 055-a, R4): the replacement must
+    be attested with a positive EXACT count in a frozen-neighbor
+    context n-gram, and where the SAME context for the original is
+    EXACT the replacement count must be strictly greater - a
+    replacement that merely co-occurs less often than the attested
+    original is not positive comparative support."""
+    pairs: list[tuple[str, str, int]] = []
+    if left is not None:
+        pairs.append((f"{left} {rep}", f"{left} {original}", 2))
+    if right is not None:
+        pairs.append((f"{rep} {right}", f"{original} {right}", 2))
+    if left is not None and right is not None:
+        pairs.append((f"{left} {rep} {right}", f"{left} {original} {right}", 3))
+    for rep_phrase, orig_phrase, length in pairs:
+        rep_count = _evidence_count(corpus.ngram(rep_phrase, length))
+        if rep_count is None or rep_count <= 0:
+            continue
+        orig_count = _evidence_count(corpus.ngram(orig_phrase, length))
+        if orig_count is not None and rep_count <= orig_count:
+            continue
+        return True
+    return False
+
+
+def _proposal_evidence_unproven(
+    candidate: Candidate,
+    replacement: str,
+    corpus: RuntimeCorpus,
+    sl_known: frozenset[str],
+    index: object | None,
+    left: str | None,
+    right: str | None,
+) -> bool:
+    """Order 055-a, R4 individual approval gate - returns True only
+    when an accepted ordinary single-word proposal must be rejected.
+
+    A legacy rarity / relative-context single-word proposal whose
+    original word is (1) positively attested in the corpus (a
+    positive EXACT unigram, from the ALREADY-GATHERED detector
+    evidence - no new unigram query) and (2) proved Slovenian-known
+    by the ACTUAL foreign batch scan of this request may be
+    replaced only by (a) a positively supported same-lemma form
+    (both words attested under a common lemma/POS in the v2 index)
+    or (b) exact comparable context evidence (positive comparative
+    support in a frozen-neighbor context n-gram).  Every other
+    replacement - including one that introduces a newly unsupported
+    letter and invalidates the attested word - is unproven and is
+    rejected.
+
+    Every other candidate shape is out of scope (the grammar route,
+    the foreign route, the COLESLAW agreement phrase, a multi-word
+    target, or a word without the SL-known proof or the positive
+    unigram): the gate stays inert and absent evidence is never an
+    implicit veto.  All live evidence access goes through the
+    existing RuntimeCorpus/ColeslawIndex methods, so their existing
+    failure boundaries (RuntimeCorpusError, ColeslawLookupError)
+    apply unchanged; no tool is spawned here.
+    """
+    evidence = candidate.evidence
+    if evidence.get("grammar_route") is not None:
+        return False
+    if evidence.get("foreign_route") is True:
+        return False
+    if evidence.get("coleslaw_phrase") is True:
+        return False
+    original_words = candidate.text.split()
+    if len(original_words) != 1:
+        return False
+    original = original_words[0].casefold()
+    if original not in sl_known:
+        return False
+    unigram = evidence.get("unigram")
+    if (
+        not isinstance(unigram, dict)
+        or (count := _evidence_count(unigram)) is None
+        or count <= 0
+    ):
+        return False
+    replacement_words = replacement.split()
+    if len(replacement_words) == 1:
+        rep = replacement_words[0].casefold()
+        if index is not None and _same_lemma_attested(index, original, rep):
+            return False
+        if _comparable_context_supported(corpus, original, rep, left, right):
+            return False
+    return True
+
+
 @dataclass
 class RepairEngine:
     index: Path
@@ -1668,6 +1859,13 @@ class RepairEngine:
                 if self.display_mark_spans or self.display_runtime_enabled:
                     _selection_pool = []
                     detect_kwargs["selection_pool"] = _selection_pool
+                # Order 055-a, R4: the request-local out-set receives
+                # the ACTUAL Slovenian-known verdicts of this
+                # request's foreign batch scan (observation only,
+                # cleared per pass, never a cross-request cache);
+                # None on the historical default (route disabled)
+                # keeps the exact call shape.
+                _sl_known: set[str] | None = None
                 # Order 051-a, R2: the opt-in demonstrated domain routes
                 # (grammar constructions, foreign-word route) run over
                 # the SAME immutable original and protection proof and
@@ -1690,6 +1888,7 @@ class RepairEngine:
                             )
                         )
                     if self.foreign is not None:
+                        _sl_known = set()
                         domain_candidates.extend(
                             foreign_candidates(
                                 text,
@@ -1697,6 +1896,7 @@ class RepairEngine:
                                 intervals,
                                 self.foreign,
                                 self.protection,
+                                slovenian_known=_sl_known,
                             )
                         )
                     detect_kwargs["domain_candidates"] = domain_candidates
@@ -1719,6 +1919,13 @@ class RepairEngine:
                     )
                     if _selection_pool is not None
                     else None
+                )
+                # Order 055-a, R4: freeze the request-local
+                # Slovenian-known verdict (empty when the foreign
+                # route is disabled or this scan proved no word
+                # known) for the individual approval gate below.
+                sl_known = (
+                    frozenset(_sl_known) if _sl_known is not None else frozenset()
                 )
             except RuntimeCorpusError as exc:
                 # Detection queried the index: same early boundary - exact
@@ -2426,6 +2633,76 @@ class RepairEngine:
                 else:
                     # Whole-batch failure: byte-exact original, no edit.
                     failure = "reviewer-error"
+                # Order 055-a, R3: the fixed topology guard runs on an
+                # individually accepted proposal BEFORE it can ride a
+                # record: the checked replacement must be appropriate
+                # to the exact proved structural target (the guard is
+                # independent of post_llm_verification, so the legacy
+                # corpus veto being disabled never disables it).
+                if (
+                    acceptance["accepted"]
+                    and isinstance(acceptance["replacement"], str)
+                    and _proposal_topology_violated(
+                        candidate, acceptance["replacement"]
+                    )
+                ):
+                    acceptance = {
+                        "accepted": False,
+                        "reason": PROPOSAL_TOPOLOGY_REJECTED,
+                        "replacement": None,
+                    }
+                # Order 055-a, R4: the individual approval gate runs
+                # on an individually accepted ordinary single-word
+                # proposal: an attested Slovenian-known word (a
+                # positive EXACT unigram plus the ACTUAL foreign
+                # batch scan's known proof from this request) may be
+                # replaced only by a positively supported same-lemma
+                # form or exact comparable context evidence.  The
+                # gate is independent of post_llm_verification and
+                # reuses the existing per-proposal evidence failure
+                # boundaries (a late RuntimeCorpusError aborts the
+                # pass; any other failure isolates the proposal).
+                if (
+                    acceptance["accepted"]
+                    and isinstance(acceptance["replacement"], str)
+                ):
+                    try:
+                        _unproven = _proposal_evidence_unproven(
+                            candidate,
+                            acceptance["replacement"],
+                            corpus,
+                            sl_known,
+                            self.coleslaw,
+                            item.left,
+                            item.right,
+                        )
+                    except RuntimeCorpusError as exc:
+                        late_aborted = True
+                        evidence_reason = exc.reason
+                        acceptance = {
+                            "accepted": False,
+                            "reason": "evidence-abort",
+                            "replacement": None,
+                        }
+                        failure = exc.reason
+                    except Exception:
+                        # Individual isolation: an unprovable
+                        # evidence state never applies the proposal
+                        # and never invalidates the other
+                        # independent proposals.
+                        acceptance = {
+                            "accepted": False,
+                            "reason": "reviewer-error",
+                            "replacement": None,
+                        }
+                        failure = "reviewer-error"
+                    else:
+                        if _unproven:
+                            acceptance = {
+                                "accepted": False,
+                                "reason": PROPOSAL_EVIDENCE_UNPROVEN,
+                                "replacement": None,
+                            }
                 decisions.append(
                     {
                         "candidate": candidate.as_dict(),

@@ -15,9 +15,12 @@ Ordered evidence (primary): one attested agreement pair becomes the
 EXACT two-word target with its attested alternatives in the GaMS
 ``moznosti`` array, one attested close spelling becomes the single-word
 target's alternatives, the no-index control keeps the wire byte-shape
-with an EMPTY array, explicit true keeps the strict corpus acceptance
-gate in force, JSON and SSE delivery agree, and a non-space source gap
-produces no phrase and zero review calls.
+with an EMPTY array, explicit true keeps the strict corpus
+acceptance gate in force, JSON and SSE delivery agree, a non-space
+source gap produces no phrase and zero review calls, and a reviewer
+reply containing only the adjective of the agreement pair leaves the
+entire phrase unchanged while the neighboring unrelated accepted edit
+remains (order 055-a, R3).
 """
 
 from __future__ import annotations
@@ -371,6 +374,57 @@ class ColeslawIntegrationTests(unittest.TestCase):
             self.assertEqual(details["edits"], [])
             self.assertTrue(self.harness.wait_gams_calls(2))
             self.assertEqual(len(self.harness.gams_requests), 2)
+
+    def test_adjective_only_fragment_leaves_phrase_keeps_neighbor_edit(self) -> None:
+        # Order 055-a, R3: the reviewer proposes only the adjective
+        # of the proved agreement pair for the phrase target - the
+        # corrected surface "novi" (a valid pair member only inside
+        # the full pair) and the uncorrected surface "novo".  A
+        # proper one-token fragment of the two-token target must
+        # leave the ENTIRE phrase byte-identical to the original,
+        # while the neighboring unrelated accepted edit
+        # (zpisano -> zapisano) remains delivered.
+        for fragment in ("novi", "novo"):
+            with tempfile.TemporaryDirectory() as temp:
+                index_path = _index_db(Path(temp))
+                harness = _ColeslawHarness(
+                    ANSWER,
+                    index_path=index_path,
+                    gams_payloads=[
+                        _gams_envelope(fragment),
+                        _gams_envelope(WORD_REPLACEMENT),
+                    ],
+                    policy=self._policy(),
+                )
+                self.harness = harness
+                try:
+                    status, _headers, body = harness.exchange(stream=False)
+                    self.assertEqual(status, 200)
+                    # The phrase span is untouched; only the word
+                    # edit is applied to the exact original.
+                    self.assertEqual(
+                        self._answer_text(body),
+                        "To je novo zakon in drugi zapisano zapis.",
+                    )
+                    details = json.loads(body.decode("utf-8"))["llm_language_repair"]
+                    self.assertEqual(
+                        [edit["replacement"] for edit in details["edits"]],
+                        [WORD_REPLACEMENT],
+                    )
+                    self.assertTrue(harness.wait_gams_calls(2))
+                    self.assertEqual(len(harness.gams_requests), 2)
+                    # The wire still carries the full attested pair
+                    # (and only it) for the phrase target, and the
+                    # attested close spelling for the word target.
+                    phrase_inner = self._inner(harness, harness.gams_requests[0])
+                    self.assertEqual(phrase_inner["izraz"], PHRASE_TARGET)
+                    self.assertEqual(phrase_inner["moznosti"], [PHRASE_REPLACEMENT])
+                    word_inner = self._inner(harness, harness.gams_requests[1])
+                    self.assertEqual(word_inner["izraz"], WORD_TARGET)
+                    self.assertEqual(word_inner["moznosti"], [WORD_REPLACEMENT])
+                finally:
+                    harness.close()
+                    self.harness = None
 
     def test_sse_delivery_matches_json(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

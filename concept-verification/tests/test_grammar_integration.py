@@ -300,6 +300,67 @@ class GrammarIntegrationTests(unittest.TestCase):
                 self.assertEqual(view[start:end], PHRASE_TARGET)
                 self.assertEqual(start, len(f"{clean} tu je "))
 
+    def test_adjective_only_grammar_replacement_leaves_phrase_unchanged(self) -> None:
+        # Order 055-a, R3: a mistaken replacement containing ONLY
+        # the adjective (a different token count from the proved
+        # two-unit phrase target) must leave the entire phrase
+        # unchanged, with the fixed content-free topology reason -
+        # even with the legacy corpus veto disabled.  The validated
+        # full-phrase replacement (the 054-a rebase test) stays
+        # eligible.
+        engine = proxy.RepairEngine(
+            self.db,
+            _FixedReviewer({PHRASE_TARGET: "sporne"}),
+            pandoc=_real_spec(),
+            policy=replace(
+                review_policy.DEFAULT_POLICY,
+                characters_per_call=8,
+                post_llm_verification=False,
+            ),
+            grammar=self.index,
+        )
+        engine.begin_request()
+        self.assertEqual(engine.repair(ANSWER), ANSWER)
+        details = engine.take_details()
+        decisions = cast(
+            list[dict[str, object]], details[0]["reviewer_decisions"]
+        )
+        acceptance = cast(dict[str, object], decisions[0]["acceptance"])
+        self.assertEqual(acceptance["accepted"], False)
+        self.assertEqual(acceptance["reason"], proxy.PROPOSAL_TOPOLOGY_REJECTED)
+        self.assertEqual(acceptance["replacement"], None)
+
+    def test_malicious_grammar_edit_does_not_shadow_spelling_edit(self) -> None:
+        # Order 055-a, R3: the adjacent UNRELATED accepted spelling
+        # edit (earlier, length-changing) must survive while the
+        # malicious adjective-only grammar replacement is rejected -
+        # the phrase stays byte-exact in the repaired answer.
+        engine = proxy.RepairEngine(
+            self.db,
+            _FixedReviewer({"Napaakk": "Napaka", PHRASE_TARGET: "sporne"}),
+            pandoc=_real_spec(),
+            policy=replace(
+                review_policy.DEFAULT_POLICY,
+                characters_per_call=8,
+                post_llm_verification=False,
+            ),
+            grammar=self.index,
+        )
+        engine.begin_request()
+        self.assertEqual(
+            engine.repair("Napaakk tu je spornega odločbe."),
+            "Napaka tu je spornega odločbe.",
+        )
+        details = engine.take_details()
+        decisions = cast(
+            list[dict[str, object]], details[0]["reviewer_decisions"]
+        )
+        reasons = {
+            cast(str, cast(dict[str, object], d["acceptance"])["reason"])
+            for d in decisions
+        }
+        self.assertIn(proxy.PROPOSAL_TOPOLOGY_REJECTED, reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

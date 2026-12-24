@@ -176,6 +176,33 @@ The selected word list is the publisher's `taxonomy-short` table. N-grams have a
 `UNAVAILABLE`; missing n-grams are `CENSORED`, **never exact zero**. These are
 release-specific evidence tables, not an uncensored full-corpus denominator.
 
+### Optional full-vocabulary unigram profile
+
+The same prepare command accepts an explicit `--unigram-profile`
+selection. The default `legacy` is the historical behavior above (the
+`taxonomy-short` member, 141,162 unigrams, unchanged output and
+metadata). `--unigram-profile full` ingests the COMPLETE
+lowercase-forms member of the SAME pinned `GF2.0-words-all.zip` (no
+additional source): every Gigafida 2.0 full-vocabulary unigram with
+Unicode casefolded lookup keys, the exact space the runtime already
+queries. The full profile carries its own finite bounds (its member
+row limit and a finite member size bound) instead of the legacy
+two-million-row limit, records its provenance in `meta`
+(`unigram_profile`, `unigram_normalization`, `unigram_rows`,
+`unigram_distinct`), and publishes the artifact atomically: it builds
+at a unique temporary path beside the output, proves its finite
+counts and SQLite integrity, then renames onto the output — a failed
+full build removes its temporary file and never touches a
+pre-existing output or an input archive (a symlink output is
+refused, never followed). N-gram members, the 2-per-million
+censoring and the missing-data semantics are identical in both
+profiles: missing words are `UNAVAILABLE`, missing n-grams are
+`CENSORED`, never exact zero. The runtime opens either index
+read-only, and legacy indexes remain readable unchanged. Choose
+`full` deliberately: the complete vocabulary changes detection
+behavior (a smaller suspicion pool) and is an operator-selected
+index, not a new default.
+
 ## Install mandatory Pandoc
 
 ```bash

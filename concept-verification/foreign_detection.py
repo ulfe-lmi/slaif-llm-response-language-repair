@@ -25,6 +25,14 @@ real Hunspell list-mode calls (one per dictionary) over the unique
 eligible words in source order; a legal token that is unsafe for the
 line-based bulk protocol (not a unique alphabetic unit) keeps the
 existing single-token analyze check with the same shared deadline.
+Order 055-a, R4: the scan's Slovenian list-mode verdict now covers
+EVERY unique eligible alphabetic word (not only the Croatian-known
+subset), and a dictionary-PROVEN Slovenian-known same-language word
+never acquires a spelling suggestion from COLESLAW legal-domain
+rarity alone; the attested close-spelling gate stays reserved for a
+form the actual scan does not prove Slovenian-known, and missing
+evidence is never an implicit misspelling.
+
 No
 CLASSLA
 runtime, no raw corpus text, no experimental log; an operational tool
@@ -493,6 +501,7 @@ def _batch_word_options(
     route: ForeignRoute,
     words: tuple[str, ...],
     deadline: float | None,
+    slovenian_known: set[str] | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """The bounded option set for the UNIQUE eligible words of one
     scan (order 054-a, R2): the pure dictionary-known checks are the
@@ -500,10 +509,19 @@ def _batch_word_options(
     ALPHABETIC units in source order), and a legal token that is
     unsafe for the line-based bulk protocol keeps the existing
     single-token check (``foreign_word_options``) with the same
-    shared deadline.  Every other behavior - the translation when
-    Croatian knows the word, Slovenian does not, the spelling gate
-    for a form missing from the index, the option order and the
-    :data:`MAX_FOREIGN_OPTIONS` bound - is the per-word behavior."""
+    shared deadline.  Order 055-a, R4: the Slovenian verdict is the
+    actual scan verdict for EVERY unique eligible alphabetic word,
+    and a dictionary-PROVEN Slovenian-known same-language word no
+    longer acquires a spelling suggestion from COLESLAW legal-domain
+    rarity (the attested close-spelling gate applies only to a form
+    the scan does not prove Slovenian-known; missing evidence is
+    never an implicit misspelling).  Every other behavior - the
+    translation when Croatian knows the word, Slovenian does not,
+    the option order and the :data:`MAX_FOREIGN_OPTIONS` bound - is
+    the per-word behavior.  ``slovenian_known`` (order 055-a, R4) is
+    an optional caller-owned out-set: when supplied, it receives the
+    actual Slovenian-known verdicts of THIS scan (request-local
+    observation only; ``None`` keeps the historical call shape)."""
     p = route.policy
     hr_selector = _hunspell_selector(p.hr_aff_path, p.hr_dic_path)
     sl_selector = _hunspell_selector(p.sl_aff_path, p.sl_dic_path)
@@ -513,18 +531,23 @@ def _batch_word_options(
         if bulk
         else frozenset()
     )
-    # Source-order tuple for the SL batch input (deterministic tool
-    # order and chunk grouping) plus a set for membership (order
-    # 054-a review).
+    # Order 055-a, R4: the Slovenian batch is the scan's ACTUAL
+    # known/unknown verdict for EVERY unique eligible alphabetic word
+    # (order 054-a ran it over the HR-known subset only) - still ONE
+    # list-mode call per dictionary, source order and the same chunk
+    # and deadline bounds.
     hr_known = set(bulk) - hr_unknown
-    hr_known_ordered = tuple(w for w in bulk if w not in hr_unknown)
     sl_unknown = (
-        _hunspell_unknown_batch(
-            p.hunspell_path, sl_selector, hr_known_ordered, deadline
-        )
-        if hr_known_ordered
+        _hunspell_unknown_batch(p.hunspell_path, sl_selector, bulk, deadline)
+        if bulk
         else frozenset()
     )
+    sl_known = set(bulk) - sl_unknown
+    # Order 055-a, R4: publish the scan's ACTUAL Slovenian-known
+    # verdicts into the caller-owned out-set (no tool spawn, no
+    # cross-request state on the shared route).
+    if slovenian_known is not None:
+        slovenian_known.update(sl_known)
     options: dict[str, tuple[str, ...]] = {}
     for word in words:
         if word.isalpha():
@@ -535,7 +558,15 @@ def _batch_word_options(
                         p.apertium_bin_dir, p.apertium_data_dir, word, deadline
                     )
                 )
-            if not route.index.analyses(word):
+            # Order 055-a, R4: a dictionary-PROVEN Slovenian-known
+            # same-language word never acquires a spelling suggestion
+            # from COLESLAW legal-domain rarity alone; the attested
+            # close-spelling gate stays reserved for a form the actual
+            # scan does not prove Slovenian-known.  A token without an
+            # actual verdict (non-alphabetic, handled below) has no
+            # such suppression: missing evidence is never an implicit
+            # misspelling, so the historical behavior is unchanged.
+            if not route.index.analyses(word) and word not in sl_known:
                 raw.extend(route.index.word(word))
             options[word] = tuple(dict.fromkeys(raw))[:MAX_FOREIGN_OPTIONS]
         else:
@@ -552,6 +583,7 @@ def foreign_candidates(
     intervals: list[Interval],
     route: ForeignRoute,
     policy: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
+    slovenian_known: set[str] | None = None,
 ) -> list[Candidate]:
     """One bounded pass of the foreign route over the isolated words
     (order 051-a, R2).  Eligibility: an eligible unit (shared lexical /
@@ -570,8 +602,14 @@ def foreign_candidates(
     batched into bounded real Hunspell list-mode calls over the
     unique eligible words in source order (one per dictionary); the
     per-occurrence case adaptation, the candidate order, the option
-    order and the candidate evidence are the per-word behavior."""
+    order and the candidate evidence are the per-word behavior.
+    ``slovenian_known`` (order 055-a, R4) is an optional caller-owned
+    out-set that receives the ACTUAL Slovenian-known verdicts of this
+    pass (freshly cleared first); ``None`` keeps the historical call
+    shape."""
     deadline = time.monotonic() + FOREIGN_SCAN_BUDGET_SECONDS
+    if slovenian_known is not None:
+        slovenian_known.clear()
     occurrences: list[Token] = []
     for i, tok in enumerate(tokens):
         if not _eligible_unit(text, tok, policy):
@@ -591,7 +629,7 @@ def foreign_candidates(
     if not occurrences:
         return []
     words = tuple(dict.fromkeys(tok.key for tok in occurrences))
-    word_options = _batch_word_options(route, words, deadline)
+    word_options = _batch_word_options(route, words, deadline, slovenian_known)
     candidates: list[Candidate] = []
     for tok in occurrences:
         # Per-occurrence case adaptation from THIS token's surface

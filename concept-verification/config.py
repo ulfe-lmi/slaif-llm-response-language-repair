@@ -10,8 +10,32 @@ from typing import Any
 
 EXPERIMENT_LABEL = "EXPERIMENTAL / CONCEPT VERIFICATION / NOT PRODUCTION CODE"
 WORDS_MEMBER = "GF2.0-words-all-lowercase_forms-lemmas-parts_of_speech-taxonomy-short.tsv"
+# Order 055-a, R1: the COMPLETE lowercase-forms member of the SAME pinned
+# words archive (probe-verified: identical 28-column header and marker
+# identity as the short member, 5,593,845 rows).
+WORDS_ENTIRE_MEMBER = "GF2.0-words-all-lowercase_forms-lemmas-parts_of_speech-taxonomy-entire.tsv"
 BIGRAM_MEMBER = "GF2.0-word_sets-lowercase_forms-2grams-taxonomy-collocativity-entire.tsv"
 TRIGRAM_MEMBER = "GF2.0-word_sets-lowercase_forms-3grams-taxonomy-collocativity-entire.tsv"
+
+# Order 055-a, R1: versioned unigram ingestion profiles.  Legacy is the
+# historical exact behavior (short member, already-lowercase forms,
+# two-million-row limit); full is the explicit complete-vocabulary
+# profile (entire member, Unicode casefold keys matching the runtime
+# query space, its own finite bounds).
+UNIGRAM_PROFILE_LEGACY = "gigafida-2.0-short-v1"
+UNIGRAM_PROFILE_FULL = "gigafida-2.0-entire-v1"
+# Per-profile finite input row limits (order 055-a, R1): the legacy
+# limit is the historical exact value; the full limit bounds the
+# verified complete member (measured 5,593,845 rows) with headroom.
+UNIGRAM_ROW_LIMIT_LEGACY = 2_000_000
+UNIGRAM_ROW_LIMIT_FULL = 6_000_000
+# Finite per-row byte bound, both profiles (measured full-member max
+# row: 1,437 bytes).
+UNIGRAM_ROW_MAX_BYTES = 16_384
+# Finite uncompressed size bound of the FULL member only (order
+# 055-a, R1; measured 872,742,453 bytes).  The legacy member stays
+# bound by the existing archive/header/marker identity checks.
+FULL_MEMBER_MAX_BYTES = 1_000_000_000
 
 
 # Bounded parser configuration for the mandatory Pandoc structural protection
@@ -197,6 +221,19 @@ WORDS = ArchiveSpec(
     "b20a959f9c113aeb6504f0d753d36d10",
     "77ac4aa2e77016470a26ebf5b1bd265b9de240e8254d3511d51cb0fcb68a767a",
     (WORDS_MEMBER,),
+    "c2ce44548818b72a04691c7060c0e35106393edbfde13336c60d4cd072a00638",
+    28,
+    "c154d685f977552d1a502059075d7b96985be443941f603ec3538040509a9d82",
+)
+# Order 055-a, R1: the full-vocabulary spec SHARES the exact pinned zip
+# identity (same name/size/md5/sha256) and accepts BOTH members; the
+# header/marker identity was probe-verified equal across members.
+WORDS_FULL = ArchiveSpec(
+    "gigafida-2.0-words-full",
+    115865656,
+    "b20a959f9c113aeb6504f0d753d36d10",
+    "77ac4aa2e77016470a26ebf5b1bd265b9de240e8254d3511d51cb0fcb68a767a",
+    (WORDS_MEMBER, WORDS_ENTIRE_MEMBER),
     "c2ce44548818b72a04691c7060c0e35106393edbfde13336c60d4cd072a00638",
     28,
     "c154d685f977552d1a502059075d7b96985be443941f603ec3538040509a9d82",
