@@ -146,9 +146,10 @@ contains only the replacement object. These examples are illustrative.
 
 Use the configured sentence-aware context up to 240 Unicode code points
 per side. Preserve key order, spaces inside strings and the exact target.
-The primary slice has `moznosti: []`. Retain a separate slice with the
-actual one to four alternatives from the runtime, counting only nonempty
-lists as candidate-present. A valid correction may be missing from the
+Aim for at least 40–50% of corrections with naturally empty suggestions
+where available. Preserve the actual order and origin of suggestions. Track
+empty lists, correct answer present, correct answer absent and KEEP with
+suggestions. Flag misleading options separately. A valid correction may be missing from the
 list. Never insert the answer into it. Keep the single-target protocol for
 both individual words and genuinely local phrases.
 
@@ -183,13 +184,54 @@ authorization headers, credentials or model reasoning. Commit a completed
 record before acknowledging its job. Resume by stable task, model and
 configuration identity so retries cannot multiply training rows.
 
-**Proposed starting recipe.** Pin the unmodified GaMS3-12B-Instruct-Lex
-base, tokenizer and chat template. Start a fresh LoRA with rank 16,
-alpha 32, learning rate 0.0001, effective batch 16 and seed 120037. Reuse
-the trainer's 1:1 replacement-value and JSON objective. Mask the prompt.
-Begin with one pass over the frozen rows, saving checkpoints at quarter
-intervals and at the end. Record actual update counts and token lengths.
-Never truncate a target or assistant response to fit a batch.
+### First release
+
+Use `train.jsonl` and `validation.jsonl` with row-aligned files of the same
+name under `metadata/`. Each training line has one `messages` array with
+user and assistant objects containing `role` and `content`. Both contents
+are serialized JSON strings. The loader applies the chat template.
+Record row ID, parent, group, original offsets, local view, sequential step,
+generator, category, candidate origin, acceptable answers and verification
+status in the sidecar. Include `manifests/split-groups.jsonl`,
+`manifests/exclusions.jsonl`, `manifests/checksums.sha256`, `statistics.json`
+and `DATASET_CARD.md`. Seal test rows and metadata separately.
+
+For the first 2,500 corrections, aim for 30% morphology and agreement,
+25% spelling or malformed words, 15% context-dependent word choice,
+10% foreign interference and 20% interacting or multiword errors.
+Classify interacting errors first and record secondary tags. These are
+sampling preferences. Keep valid examples when the natural mix differs.
+Include correct targets surrounded by unrelated mistakes among the controls.
+
+### Compare adapter capacity
+
+Train two fresh adapters in sequence on the same frozen rows in the same
+order. Use the original BF16 base at revision
+`8d28852203c10fe758d9cbd77747a4e29220a66f` on one scheduled A100.
+The new run A is distinct from the existing Arm A step-42 adapter.
+
+| Run | Rank | Alpha | Layers | When |
+|---|---:|---:|---|---|
+| A | 16 | 32 | Attention | First training run |
+| D | 64 | 128 | Attention and MLP | Second training run |
+| B | 64 | 128 | Attention | Optional to isolate rank |
+| C | 16 | 32 | Attention and MLP | Optional to isolate layer coverage |
+| E | 128 | 256 | Attention and MLP | Only if D shows a meaningful gain |
+
+Attention covers `q_proj`, `k_proj`, `v_proj` and `o_proj`. The MLP adds
+`gate_proj`, `up_proj` and `down_proj`. A versus D tests the combined change.
+It cannot establish which factor caused a gain.
+
+Use one epoch, AdamW, learning rate 0.0001, cosine decay, 5% warmup,
+gradient clipping at 1.0, dropout zero, effective batch 16 and seed 120037.
+Mask the prompt and weight assistant JSON tokens equally, including the
+end-of-turn token. Measure token lengths before fixing the initial 512-token
+limit. Never truncate a target or response. Validate every 25 optimizer
+steps and at the end. Record actual update counts and token lengths.
+
+Compare A and D with the unmodified base and the deployed Arm A step 42
+on known targets and end-to-end validation replay. Use the same serving
+precision for comparisons. Keep the final test panel sealed during selection.
 
 Choose a checkpoint on validation only. Average the acceptable correction
 rate on errors and the effective preservation rate on correct expressions

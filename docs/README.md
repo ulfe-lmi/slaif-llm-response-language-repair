@@ -34,8 +34,6 @@ the rest by audience.
   censored/unknown evidence semantics.
 - [Evaluation](EVALUATION.md) — evaluation strategy and the
   no-separate-human-dataset owner decision.
-- [GaMS reviewer training plan](GAMS-TRAINING.md) — how to collect natural Qwen errors,
-  train a Slovenian repair adapter and compare delivered answers.
 - [Live test environment](LIVE-TEST-ENVIRONMENT.md) — bounded live-model testing
   and its opt-in.
 - [Development guide](DEVELOPMENT.md) — development workflow and local
