@@ -1,8 +1,8 @@
 # Compact architecture
 
-SHA-256:ARCHITECTURE 2.15 `c3b093b1affd64399fdc7343b8cff631f79cd0b512523c2f8043f84a49d2ac95`
+SHA-256:ARCHITECTURE 2.16 `96ca2129c1b6abdcb37fa86a8e904040f79c44052b3d186c1316ac783f8500f0`
 PLAN 1.0 `d2aa1d98cc5177ac6093ab3aeb79903b192780910ef2d1712839b474fb5adbf0` (protected).
-Order053-b;history:root section18.17.MANIFEST.json.
+Order054-a;history:root section18.18.MANIFEST.json.
 Ambiguity:stop affected work,ask strategy.
 
 ## Stable invariants
@@ -58,7 +58,7 @@ lowercase lexical,EXACT unigrams above threshold,both adjacent bigrams EXACT pos
 centered trigram EXACT known C>=0;distinct casefolded middle fixed-neighbor alternative
 A>=2*max(C,1).CENSORED/UNAVAILABLE originals give no signal.PHRASE(0.45):maximal
 source-adjacent alarm runs;1unit word or 2-4units one exact slice,all<=128cp;
-otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order.N=completed eligible ORIGINAL code points,C=characters_per_call(1024),T=targets_per_call(1),B=ceil(N/C),empty0,gate B<=32.Maximum only:no eligible suspicion=zero calls,no empty batches;nonpositive maximum returns none.[grammar]/[foreign]opt-in:root§9,fail-closed.
+otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order.N=completed eligible ORIGINAL code points,C=characters_per_call(1024),T=targets_per_call(1),B=ceil(N/C),empty0,gate B<=32.Maximum only:no eligible suspicion=zero calls,no empty batches;nonpositive maximum returns none.[grammar]/[foreign]opt-in:root§9;recheck by id;fail-closed.
 ## Review and acceptance
 A-QUESTION-01. Preserve the question:
 > Ali se ti zdi uporaba besede oziroma besedne zveze X najboljša naravna izbira v tem slovenskem stavku? Če ne, s čim bi jo nadomestil?

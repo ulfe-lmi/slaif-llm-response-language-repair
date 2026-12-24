@@ -164,7 +164,7 @@ def _revalidate(
     post_llm_verification: bool = True,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     domain_recheck: Callable[
-        [str, Sequence[Interval], int, int], tuple[str, ...]
+        [ComposedRecord, str, Sequence[Interval], int, int], tuple[str, ...]
     ]
     | None = None,
 ) -> bool:
@@ -183,6 +183,14 @@ def _revalidate(
     exact-slice equality and actual-token identity proofs are skipped
     and the neighbors keep the record's original keys with the same
     exact arithmetic rebasing (raw evidence, no token re-derivation).
+
+    ``domain_recheck`` (order 054-a, R1) receives the record's IMMUTABLE
+    identity first, then the validation view, the view's protected
+    intervals and the record's exact REBASED slice: the route dispatch
+    keys off the record itself, never a coordinate lookup - once an
+    earlier length-changing edit is composed, the rebased bounds
+    differ from the record's original ones and a coordinate search
+    would match the wrong record or stop iterating.
     """
     others_edits = [(item.start, item.end, item.replacement) for item in others]
     view, view_intervals = _compose_view(original, others_edits, intervals)
@@ -271,8 +279,10 @@ def _revalidate(
     # domain edit without the recheck hook) keeps the historical
     # behavior exactly.
     if record.domain_options is not None and domain_recheck is not None:
+        # Order 054-a, R1: the hook receives the record's immutable
+        # identity plus the exact rebased slice of the composed view.
         return record.replacement in domain_recheck(
-            view, view_intervals, start, end
+            record, view, view_intervals, start, end
         )
     return True
 
@@ -286,7 +296,7 @@ def validate_composed(
     post_llm_verification: bool = True,
     protection: ProtectionPolicy = DEFAULT_PROTECTION_POLICY,
     domain_recheck: Callable[
-        [str, Sequence[Interval], int, int], tuple[str, ...]
+        [ComposedRecord, str, Sequence[Interval], int, int], tuple[str, ...]
     ]
     | None = None,
 ) -> frozenset[int]:

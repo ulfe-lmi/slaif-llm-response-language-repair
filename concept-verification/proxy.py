@@ -2500,16 +2500,20 @@ class RepairEngine:
                 ):
 
                     def _domain_recheck(
+                        record: composed_validation.ComposedRecord,
                         view: str,
                         view_intervals: list,
                         start: int,
                         end: int,
                     ) -> tuple[str, ...]:
-                        record = next(
-                            r
-                            for r in composed_records
-                            if r.start == start and r.end == end
-                        )
+                        # Order 054-a, R1: the hook receives the
+                        # record's immutable identity - the dispatch
+                        # keys off that identity, never a coordinate
+                        # lookup (the rebased start/end differ from
+                        # the record's original bounds once an earlier
+                        # length-changing edit is composed); start/end
+                        # are only the exact slice of the composed
+                        # view for the route's bounded re-derivation.
                         if record.domain_route == "foreign":
                             return rederive_foreign(
                                 view,

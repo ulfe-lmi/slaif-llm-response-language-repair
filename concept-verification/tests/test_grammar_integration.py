@@ -26,6 +26,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -136,6 +137,33 @@ class _KeepReviewer:
         )
 
 
+class _FixedReviewer:
+    """Fake structural reviewer: a scripted replacement for each
+    target text it is given (keep=False exactly there, keep=True
+    everywhere else) - the minimal two-edit scenario of order
+    054-a, R1 (one earlier length-changing spelling edit plus the
+    accepted grammar phrase edit)."""
+
+    def __init__(self, replacements: dict[str, str]) -> None:
+        self.replacements = replacements
+
+    def review_batch(
+        self, sentence: str, targets: tuple[BatchTarget, ...]
+    ) -> BatchResult:
+        return BatchResult(
+            {
+                item.id: BatchProposal(
+                    item.id,
+                    item.target not in self.replacements,
+                    self.replacements.get(item.target),
+                    False,
+                )
+                for item in targets
+            },
+            None,
+        )
+
+
 class GrammarIntegrationTests(unittest.TestCase):
     """Order 051-a, R5: grammar route suggestions through the actual
     runnable chain core (detection -> preparation -> review ->
@@ -217,6 +245,60 @@ class GrammarIntegrationTests(unittest.TestCase):
         _sentence, targets = self.reviewer.sent[0]
         self.assertEqual([t.target for t in targets], ["spornega", "odločbe"])
         self.assertTrue(all(t.suggestions == () for t in targets))
+
+    def test_rebased_composed_recheck_under_length_changes(self) -> None:
+        # Order 054-a, R1: an accepted grammar phrase edit must
+        # survive composed-result validation when an EARLIER
+        # length-changing spelling edit shifts its rebased
+        # coordinates - the shrinking ("Napaakk"->"Napaka") and the
+        # expanding ("Napk"->"Napaka") prefix both prove the exact
+        # rebased slice.  An injected rederive veto (the composed
+        # view re-derives no options) then rejects exactly the
+        # grammar edit with its group, preserves the spelling edit
+        # and the immutable original, and the hook must have seen
+        # the exact rebased phrase slice of the composed view.
+        for noisy, clean in (("Napaakk", "Napaka"), ("Napk", "Napaka")):
+            with self.subTest(noisy=noisy):
+                original = f"{noisy} tu je spornega odločbe."
+                fixes = {noisy: clean, PHRASE_TARGET: PHRASE_REPLACEMENT}
+                policy = replace(
+                    review_policy.DEFAULT_POLICY,
+                    characters_per_call=8,
+                    post_llm_verification=False,
+                )
+                engine = proxy.RepairEngine(
+                    self.db,
+                    _FixedReviewer(fixes),
+                    pandoc=_real_spec(),
+                    policy=policy,
+                    grammar=self.index,
+                )
+                engine.begin_request()
+                self.assertEqual(
+                    engine.repair(original),
+                    f"{clean} tu je sporne odločbe.",
+                )
+                # The veto pass: the same edits, but the composed
+                # re-derivation refuses support for the grammar
+                # slice - only the spelling edit may survive.
+                engine = proxy.RepairEngine(
+                    self.db,
+                    _FixedReviewer(fixes),
+                    pandoc=_real_spec(),
+                    policy=policy,
+                    grammar=self.index,
+                )
+                engine.begin_request()
+                with patch.object(
+                    proxy, "rederive_grammar", return_value=()
+                ) as recheck:
+                    self.assertEqual(
+                        engine.repair(original),
+                        f"{clean} tu je spornega odločbe.",
+                    )
+                view, start, end = recheck.call_args.args[:3]
+                self.assertEqual(view[start:end], PHRASE_TARGET)
+                self.assertEqual(start, len(f"{clean} tu je "))
 
 
 if __name__ == "__main__":

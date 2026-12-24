@@ -1,6 +1,6 @@
 {
   "accepted_base": "UNRESOLVED until owner-reviewed baseline publication",
-  "coding_bytes": 41324,
+  "coding_bytes": 41338,
   "coding_read_set": [
     "AGENTS.md",
     "oap/coding-instructions/AGENTS.md",
@@ -67,9 +67,9 @@
       "source": "ARCHITECTURE §§5.2,5.3,5.4,13.1,13.2"
     },
     "A-DETECT-01": {
-      "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained; UPDATED (045-a, 2026-11-29): re-stated against root ARCHITECTURE 2.6 under the pinned order's authorized current-source revision - targets_per_call default 4->20, derived selection maximum at the default analysis gate 128->640; all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (046-a, 2026-11-30): re-stated against root ARCHITECTURE 2.7 under the pinned order's authorized current-source revision - targets_per_call default 20->1 (explicit owner steering 2026-11-30, one span per review call), ten-field policy with post_llm_verification exact bool default true (false skips ONLY the post-review corpus linguistic approval at the individual AND composed stage, ALL structural guards retained, fixed honest accepted-llm-proposal label, flag never on the wire); all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (051-a, 2026-12-14): re-stated against root ARCHITECTURE 2.12 under the pinned order's authorized current-source revision - added the opt-in [grammar]/[foreign] domain route pointer (demonstrated six-construction grammar route and Hunspell+Apertium foreign route; bounded same-lemma options carried only in the GaMS moznosti array; fixed content-free fail-closed; complete contract in root section 9 and revision record 18.14); all other conditions/IDs retained. Generator semantic review, not independent proof",
+      "comparison": "UPDATED (041-a, 2026-11-27): re-stated against root ARCHITECTURE 2.4 under the pinned order's authorized current-source revision; wording compressed, all conditions/IDs retained; UPDATED (045-a, 2026-11-29): re-stated against root ARCHITECTURE 2.6 under the pinned order's authorized current-source revision - targets_per_call default 4->20, derived selection maximum at the default analysis gate 128->640; all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (046-a, 2026-11-30): re-stated against root ARCHITECTURE 2.7 under the pinned order's authorized current-source revision - targets_per_call default 20->1 (explicit owner steering 2026-11-30, one span per review call), ten-field policy with post_llm_verification exact bool default true (false skips ONLY the post-review corpus linguistic approval at the individual AND composed stage, ALL structural guards retained, fixed honest accepted-llm-proposal label, flag never on the wire); all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (051-a, 2026-12-14): re-stated against root ARCHITECTURE 2.12 under the pinned order's authorized current-source revision - added the opt-in [grammar]/[foreign] domain route pointer (demonstrated six-construction grammar route and Hunspell+Apertium foreign route; bounded same-lemma options carried only in the GaMS moznosti array; fixed content-free fail-closed; complete contract in root section 9 and revision record 18.14); all other conditions/IDs retained. Generator semantic review, not independent proof.; UPDATED (054-a, 2026-12-24): re-stated against root ARCHITECTURE 2.16 under the pinned order's authorized current-source revision - the opt-in pointer now reads recheck by id (grammar domain rechecks dispatch on the immutable composed-record identity with the rebased slice passed separately; foreign options resolved by one bounded batched Hunspell/Apertium pass); all other conditions/IDs retained. Generator semantic review, not independent proof.",
       "file": "ARCHITECTURE-for-agents.md",
-      "normative_obligation": "runtime_detection.py local-context:suspicion,not verdict.(1) Frozen lexical/maximal-original/grapheme gate BEFORE assignment;ineligible units stay raw, budget unchanged,no false adjacency.(2) One evidence pass over ALL raw tokens in original order;later signals ONLY from it,no re-query/denominator/entropy inference/automatic replacement.(3) Frozen rare/unknown:UNAVAILABLE unigram1.0,known- word<=0.5,exact-local penalty,six-decimal rounding.WORD(0.4):original/both anchors lowercase lexical,EXACT unigrams above threshold,both adjacent bigrams EXACT positive, centered trigram EXACT known C>=0;distinct casefolded middle fixed-neighbor alternative A>=2*max(C,1).CENSORED/UNAVAILABLE originals give no signal.PHRASE(0.45):maximal source-adjacent alarm runs;1unit word or 2-4units one exact slice,all<=128cp; otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order. N=completed eligible ORIGINAL code points,C=characters_per_call(1024), T=targets_per_call(1),B=ceil(N/C),empty0/default gate B<=32.Maximum only:no eligible suspicion=zero calls,no empty batches.No hidden target cap;frozen detector unchanged.Nonpositive maximum returns none.[grammar]/[foreign]opt-in:root§9,fail-closed. Role: coding.",
+      "normative_obligation": "runtime_detection.py local-context:suspicion,not verdict.(1) Frozen lexical/maximal-original/grapheme gate BEFORE assignment;ineligible units stay raw, budget unchanged,no false adjacency.(2) One evidence pass over ALL raw tokens in original order;later signals ONLY from it,no re-query/denominator/entropy inference/automatic replacement.(3) Frozen rare/unknown:UNAVAILABLE unigram1.0,known- word<=0.5,exact-local penalty,six-decimal rounding.WORD(0.4):original/both anchors lowercase lexical,EXACT unigrams above threshold,both adjacent bigrams EXACT positive, centered trigram EXACT known C>=0;distinct casefolded middle fixed-neighbor alternative A>=2*max(C,1).CENSORED/UNAVAILABLE originals give no signal.PHRASE(0.45):maximal source-adjacent alarm runs;1unit word or 2-4units one exact slice,all<=128cp; otherwise none.(4) <=B*T nonoverlapping targets,deterministic original order. N=completed eligible ORIGINAL code points,C=characters_per_call(1024), T=targets_per_call(1),B=ceil(N/C),empty0/default gate B<=32.Maximum only:no eligible suspicion=zero calls,no empty batches.No hidden target cap;frozen detector unchanged.Nonpositive maximum returns none.[grammar]/[foreign]opt-in:root§9;recheck by id;fail-closed. Role: coding.",
       "role_scope": "coding; other roles retain their own law",
       "source": "ARCHITECTURE §9"
     },
@@ -535,12 +535,12 @@
       "sha256": "118be17b2e9e5b50d628c796b136ee1b8154ebf844af0007839f65848fd69f09"
     },
     "ARCHITECTURE-for-agents.md": {
-      "bytes": 19982,
-      "sha256": "f4a8708b369d353da36bff2d678f5645c6986a2aa1b149740d08067c86da6f52"
+      "bytes": 19996,
+      "sha256": "9f8a0b820f0f835f213be044eafa84630f30ce12d29aebf6f180dea0d3fc1258"
     },
     "ARCHITECTURE.md": {
-      "bytes": 135658,
-      "sha256": "c3b093b1affd64399fdc7343b8cff631f79cd0b512523c2f8043f84a49d2ac95"
+      "bytes": 140667,
+      "sha256": "96ca2129c1b6abdcb37fa86a8e904040f79c44052b3d186c1316ac783f8500f0"
     },
     "OAP-COMMUNICATION-coding-agent.md": {
       "bytes": 7270,
@@ -563,8 +563,8 @@
       "sha256": "db624bb41b34d8263bc5745083d86e7db5bb8907816cd8725871e7225eb6ce9d"
     },
     "oap/governance/DISTILLATION-MAP.md": {
-      "bytes": 86676,
-      "sha256": "e74d31e1ee934a94a30d1e20eb339836735eb8b280a6792498d7aca99ef694bf"
+      "bytes": 87143,
+      "sha256": "aabfddcdc08b33b0dc0b74dfa364c1c92c3ecfa9b2715ee922d35d3cb20fa3c0"
     },
     "oap/governance/WORKSPACE-LAYOUT.json": {
       "bytes": 1131,

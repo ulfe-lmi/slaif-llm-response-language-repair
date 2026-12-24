@@ -678,10 +678,14 @@ Croatian dictionary knows the word, the Slovenian dictionary does not
 and the translation differs from the word, plus the attested close
 spellings for a word unknown in the court index. At runtime the tools
 are invoked ONLY through bounded local subprocesses (argv array,
-never a shell, one isolated word per call, bounded stdout, hard
-timeout); an operational tool failure preserves the completed
-original. Every acceptance, protection and exact-span gate stays in
-force.
+never a shell, bounded stdout, hard timeout): the Hunspell
+dictionary verdicts run in finite source-ordered chunks under ONE
+shared scan deadline; a token unsafe for that line-based bulk
+protocol and the composed-view one-word recheck keep the isolated
+single-word analyze call under the same shared deadline, and the
+Apertium `hbs-slv` translation remains one word at a time; an
+operational tool failure preserves the completed original. Every
+acceptance, protection and exact-span gate stays in force.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
