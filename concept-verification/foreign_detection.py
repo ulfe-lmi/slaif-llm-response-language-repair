@@ -18,8 +18,14 @@ subprocesses: an argv array (never a shell), one isolated word per
 call on stdin, a bounded stdout read and a hard timeout.  One
 cumulative :data:`FOREIGN_SCAN_BUDGET_SECONDS` monotonic deadline per
 ``foreign_candidates`` pass is shared by every child of it, passed to
-every distinct word unchanged (each child's timeout is the remaining
-budget; exhaustion is the same auxiliary failure).  No
+every child unchanged (each child's timeout is the remaining budget;
+exhaustion is the same auxiliary failure).  Order 054-a, R2: the
+pure dictionary-KNOWN checks of a scan are batched into at most two
+real Hunspell list-mode calls (one per dictionary) over the unique
+eligible words in source order; a legal token that is unsafe for the
+line-based bulk protocol (not a unique alphabetic unit) keeps the
+existing single-token analyze check with the same shared deadline.
+No
 CLASSLA
 runtime, no raw corpus text, no experimental log; an operational tool
 failure raises :class:`ForeignToolError` and the engine preserves the
@@ -37,7 +43,9 @@ failing closed.
 from __future__ import annotations
 
 import os
+import select
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -199,6 +207,83 @@ def _run_bounded(
     return raw.decode("utf-8", errors="replace")
 
 
+def _run_bounded_batch(
+    argv: list[str],
+    payload: str,
+    deadline: float | None = None,
+) -> str:
+    """One bounded Hunspell list-mode child with a HARD capture
+    (order 054-a, R2): the payload is handed to the child through a
+    scoped temporary REGULAR FILE, so the write cannot deadlock on a
+    full pipe before any timeout, and the reader stops as soon as
+    the capture holds the max output bytes plus one - a longer
+    stream is a truncated verdict and the existing auxiliary tool
+    failure, never an unbounded buffer (the historical single-input
+    runner keeps its semantics unchanged).  The hard timeout is the
+    REMAINING shared budget inside a scan and the per-child limit
+    outside one, enforced while reading.  List mode accepts exit 0
+    ONLY: the real Hunspell exits 1 with EMPTY stdout for a missing
+    dictionary, which must be the tool failure, never an all-known
+    verdict.  Any spawn failure, deadline exhaustion, over-bound
+    capture or nonzero exit is the same content-free tool failure."""
+    timeout = _child_timeout(deadline)
+    env = dict(os.environ)
+    captured: bytearray = bytearray()
+    limit = FOREIGN_TOOL_MAX_OUTPUT_BYTES + 1
+
+    def _remaining() -> float:
+        # The same deadline AFTER startup (order 054-a review): the
+        # time the child spent on setup consumes the shared budget.
+        if deadline is None:
+            return timeout
+        return min(timeout, deadline - time.monotonic())
+
+    try:
+        with tempfile.TemporaryFile() as stdin_file:
+            stdin_file.write(payload.encode("utf-8"))
+            stdin_file.seek(0)
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    stdin=stdin_file,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                )
+            except OSError:
+                raise ForeignToolError(FOREIGN_TOOL_FAILED) from None
+            try:
+                fd = proc.stdout.fileno()
+                while len(captured) < limit:
+                    remaining = _remaining()
+                    if remaining <= 0:
+                        raise ForeignToolError(FOREIGN_TOOL_FAILED)
+                    ready, _, _ = select.select([fd], [], [], remaining)
+                    if not ready:
+                        raise ForeignToolError(FOREIGN_TOOL_FAILED)
+                    chunk = os.read(fd, limit - len(captured))
+                    if not chunk:
+                        break
+                    captured.extend(chunk)
+                if len(captured) > FOREIGN_TOOL_MAX_OUTPUT_BYTES:
+                    raise ForeignToolError(FOREIGN_TOOL_FAILED)
+                if proc.wait(timeout=max(_remaining(), 0.0)) != 0:
+                    raise ForeignToolError(FOREIGN_TOOL_FAILED)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise ForeignToolError(FOREIGN_TOOL_FAILED) from None
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+    except OSError:
+        # The temporary payload file path (create/write/seek) is the
+        # same auxiliary failure, never a raw OS error.
+        raise ForeignToolError(FOREIGN_TOOL_FAILED) from None
+    return captured.decode("utf-8", errors="replace")
+
+
 def _hunspell_known(
     hunspell_path: str,
     selector: str,
@@ -215,6 +300,60 @@ def _hunspell_known(
         [hunspell_path, "-d", selector, "-a"], word, None, deadline
     )
     return _parse_analyze_verdict(out, word)
+
+
+def _hunspell_unknown_batch(
+    hunspell_path: str,
+    selector: str,
+    words: tuple[str, ...],
+    deadline: float | None = None,
+) -> frozenset[str]:
+    """The bulk list-mode verdict (order 054-a, R2): ONE bounded
+    ``hunspell -d SELECTOR -l`` call per bounded chunk of the unique
+    eligible words - one line each, source order, nothing else on
+    stdin.  List mode echoes exactly the input units NOT in the
+    dictionary, so the known set is the complement: the same verdict
+    the single-input analyze protocol derives per word, in list calls
+    per dictionary per scan instead of one child per word.  Each
+    chunk is bounded so its WORST-CASE echo (every input unit
+    unknown) fits the max output bytes including newlines - valid
+    analysis-sized input stays supported, and any over-bound capture
+    is a truncated verdict.  The strict parse accepts only exact
+    deduplicated input units validated against the CURRENT chunk: an
+    unexpected line, a repeated echo, a missing final line
+    terminator, a capture past the output bound or any operational
+    failure is the existing content-free tool failure - never a
+    partial verdict."""
+    if not words:
+        return frozenset()
+    chunks: list[tuple[str, ...]] = []
+    current: list[str] = []
+    size = 0
+    for word in words:
+        line = len(word.encode("utf-8")) + 1
+        if current and size + line > FOREIGN_TOOL_MAX_OUTPUT_BYTES:
+            chunks.append(tuple(current))
+            current = []
+            size = 0
+        current.append(word)
+        size += line
+    chunks.append(tuple(current))
+    echoed: set[str] = set()
+    for chunk in chunks:
+        payload = "\n".join(chunk) + "\n"
+        out = _run_bounded_batch(
+            [hunspell_path, "-d", selector, "-l"], payload, deadline
+        )
+        if out and not out.endswith("\n"):
+            # A final line without its terminator is a truncated
+            # stream.
+            raise ForeignToolError(FOREIGN_TOOL_FAILED)
+        chunk_set = set(chunk)
+        for line in out.splitlines():
+            if line not in chunk_set or line in echoed:
+                raise ForeignToolError(FOREIGN_TOOL_FAILED)
+            echoed.add(line)
+    return frozenset(echoed)
 
 
 def _apertium_translations(
@@ -350,6 +489,63 @@ def foreign_word_options(
     return tuple(dict.fromkeys(options))[:MAX_FOREIGN_OPTIONS]
 
 
+def _batch_word_options(
+    route: ForeignRoute,
+    words: tuple[str, ...],
+    deadline: float | None,
+) -> dict[str, tuple[str, ...]]:
+    """The bounded option set for the UNIQUE eligible words of one
+    scan (order 054-a, R2): the pure dictionary-known checks are the
+    two batch list-mode verdicts (one per dictionary, over the unique
+    ALPHABETIC units in source order), and a legal token that is
+    unsafe for the line-based bulk protocol keeps the existing
+    single-token check (``foreign_word_options``) with the same
+    shared deadline.  Every other behavior - the translation when
+    Croatian knows the word, Slovenian does not, the spelling gate
+    for a form missing from the index, the option order and the
+    :data:`MAX_FOREIGN_OPTIONS` bound - is the per-word behavior."""
+    p = route.policy
+    hr_selector = _hunspell_selector(p.hr_aff_path, p.hr_dic_path)
+    sl_selector = _hunspell_selector(p.sl_aff_path, p.sl_dic_path)
+    bulk = tuple(w for w in words if w.isalpha())
+    hr_unknown = (
+        _hunspell_unknown_batch(p.hunspell_path, hr_selector, bulk, deadline)
+        if bulk
+        else frozenset()
+    )
+    # Source-order tuple for the SL batch input (deterministic tool
+    # order and chunk grouping) plus a set for membership (order
+    # 054-a review).
+    hr_known = set(bulk) - hr_unknown
+    hr_known_ordered = tuple(w for w in bulk if w not in hr_unknown)
+    sl_unknown = (
+        _hunspell_unknown_batch(
+            p.hunspell_path, sl_selector, hr_known_ordered, deadline
+        )
+        if hr_known_ordered
+        else frozenset()
+    )
+    options: dict[str, tuple[str, ...]] = {}
+    for word in words:
+        if word.isalpha():
+            raw: list[str] = []
+            if word in hr_known and word in sl_unknown:
+                raw.extend(
+                    _apertium_translations(
+                        p.apertium_bin_dir, p.apertium_data_dir, word, deadline
+                    )
+                )
+            if not route.index.analyses(word):
+                raw.extend(route.index.word(word))
+            options[word] = tuple(dict.fromkeys(raw))[:MAX_FOREIGN_OPTIONS]
+        else:
+            # A legal token unsafe for the bulk protocol (order 054-a,
+            # R2): the existing single-token check with the same
+            # shared deadline.
+            options[word] = foreign_word_options(route, word, deadline)
+    return options
+
+
 def foreign_candidates(
     text: str,
     tokens: list[Token],
@@ -369,10 +565,14 @@ def foreign_candidates(
     before the token loop and passed to every distinct word unchanged
     (never reset per word); an exhausted budget fails closed before
     the next child spawn.
-    """
-    cache: dict[str, tuple[str, ...]] = {}
-    candidates: list[Candidate] = []
+
+    Order 054-a, R2: the pure dictionary-known checks of the pass are
+    batched into bounded real Hunspell list-mode calls over the
+    unique eligible words in source order (one per dictionary); the
+    per-occurrence case adaptation, the candidate order, the option
+    order and the candidate evidence are the per-word behavior."""
     deadline = time.monotonic() + FOREIGN_SCAN_BUDGET_SECONDS
+    occurrences: list[Token] = []
     for i, tok in enumerate(tokens):
         if not _eligible_unit(text, tok, policy):
             continue
@@ -387,16 +587,25 @@ def foreign_candidates(
             tok, tokens[i + 1], intervals
         ):
             continue
-        word = tok.key
-        if word not in cache:
-            raw = foreign_word_options(route, word, deadline)
-            adapted = []
-            for option in raw:
-                if tok.text.istitle():
-                    option = option[0].upper() + option[1:]
-                adapted.append(option)
-            cache[word] = tuple(dict.fromkeys(adapted))[:MAX_FOREIGN_OPTIONS]
-        options = _clean_coleslaw_suggestions(cache[word], tok.text)
+        occurrences.append(tok)
+    if not occurrences:
+        return []
+    words = tuple(dict.fromkeys(tok.key for tok in occurrences))
+    word_options = _batch_word_options(route, words, deadline)
+    candidates: list[Candidate] = []
+    for tok in occurrences:
+        # Per-occurrence case adaptation from THIS token's surface
+        # (order 054-a, R2 review): the raw options are looked up once
+        # per word key - mixed-case duplicates included - and the
+        # title-case is re-applied for every occurrence.
+        adapted = []
+        for option in word_options[tok.key]:
+            if tok.text.istitle():
+                option = option[0].upper() + option[1:]
+            adapted.append(option)
+        options = _clean_coleslaw_suggestions(
+            tuple(dict.fromkeys(adapted))[:MAX_FOREIGN_OPTIONS], tok.text
+        )
         if not options:
             continue
         candidates.append(

@@ -13,6 +13,7 @@ disabled stays inert) is covered directly.
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
 import tempfile
@@ -46,19 +47,39 @@ from review_policy import (  # noqa: E402
     validate_foreign_selection,
 )
 
-# Real Hunspell 1.7.x analyze-mode (-a) stand-in, argv-driven: the
-# -d argument is the bare COLOCATED STEM selector (never an
-# extension-carrying path); the dictionary data is <selector>.dic.
-# Verdict lines (order 051-b, R2): the version banner, then the
-# acceptance marker '*' for a known word or the negative verdict
-# '# <word> 0' for an unknown one; exit 0 either way.
+# Real Hunspell 1.7.x stand-in, argv-driven: the -d argument is the
+# bare COLOCATED STEM selector (never an extension-carrying path);
+# the dictionary data is <selector>.dic.  Analyze mode (-a): the
+# version banner, then the acceptance marker '*' for a known word
+# or the negative verdict '# <word> 0' for an unknown one; exit 0
+# either way.  List mode (-l, order 054-a, R2): echoes exactly the
+# input lines NOT in the dictionary (one per line, input order) and
+# exits 0; a missing dictionary file is the real tool's
+# exit-1-with-empty-stdout.  Each launch is logged as
+# '<mode>|<stem>' to $HUNSPELL_LOG (when set) for subprocess counts.
 _HUNSPELL_FAKE = """#!/bin/sh
 dic=""
+mode="-a"
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-d" ]; then dic="$a"; fi
+  case "$a" in
+    -l) mode="-l" ;;
+  esac
   prev="$a"
 done
+if [ -n "${HUNSPELL_LOG:-}" ]; then
+  printf '%s|%s\\n' "$mode" "${dic##*/}" >> "$HUNSPELL_LOG"
+fi
+if [ "$mode" = "-l" ]; then
+  if [ -z "$dic" ] || [ ! -f "$dic.dic" ]; then
+    exit 1
+  fi
+  while IFS= read -r line; do
+    grep -qxF "$line" "$dic.dic" || printf '%s\\n' "$line"
+  done
+  exit 0
+fi
 word=$(cat)
 printf '@(#) International Ispell Version 3.2.06 (but really Hunspell 1.7.2)\\n'
 if [ -n "$dic" ] && [ -f "$dic.dic" ] && grep -qxF "$word" "$dic.dic"; then
@@ -79,6 +100,10 @@ for a in "$@"; do
           printf 'prevod/\\n'
           exit 0
           ;;
+        prijevod-nik)
+          printf 'prevodnik/\\n'
+          exit 0
+          ;;
         *)
           exit 1
           ;;
@@ -91,6 +116,29 @@ cat
 
 _BREAKING_HUNSPELL = """#!/bin/sh
 exit 2
+"""
+
+# Bulk list-mode failure fakes (order 054-a, R2/R3): each stands in
+# for a corrupted, partial or over-bound tool result.
+_LIST_JUNK = """#!/bin/sh
+cat >/dev/null
+printf 'BROKEN LINE\\n'
+exit 0
+"""
+_LIST_CUT = """#!/bin/sh
+cat >/dev/null
+printf 'ab\\ncd'
+exit 0
+"""
+_LIST_BIG = """#!/bin/sh
+cat >/dev/null
+i=0
+while [ $i -lt 70000 ]; do printf 'x'; i=$((i + 1)); done
+exit 0
+"""
+_LIST_MISSING_DIC = """#!/bin/sh
+cat >/dev/null
+exit 1
 """
 
 
@@ -175,6 +223,7 @@ class _ForeignHarness:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.bin = root / "bin"
+        self.log = root / "hunspell.log"
         self.data = root / "data" / "apertium-hbs-slv"
         self.bin.mkdir()
         self.data.mkdir(parents=True)
@@ -202,8 +251,11 @@ class _ForeignHarness:
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def policy(self, *, breaking_hunspell: bool = False) -> ForeignPolicy:
-        hunspell = self.bin / "hunspell"
+    def policy(
+        self, *, breaking_hunspell: bool = False, hunspell: Path | None = None
+    ) -> ForeignPolicy:
+        if hunspell is None:
+            hunspell = self.bin / "hunspell"
         if breaking_hunspell:
             hunspell = self.bin / "hunspell-broken"
             _write_exec(hunspell, _BREAKING_HUNSPELL)
@@ -226,9 +278,15 @@ class _ForeignHarness:
         if policy_kwargs:
             route = ForeignRoute(index=index, policy=self.policy(**policy_kwargs))
         tokens = tokenize(text, [])
-        return foreign_candidates(
-            text, tokens, [], route, DEFAULT_PROTECTION_POLICY
-        )
+        with mock.patch.dict(os.environ, {"HUNSPELL_LOG": str(self.log)}):
+            return foreign_candidates(
+                text, tokens, [], route, DEFAULT_PROTECTION_POLICY
+            )
+
+    def log_lines(self) -> list[str]:
+        if not self.log.exists():
+            return []
+        return self.log.read_text(encoding="utf-8").splitlines()
 
 
 def _row(form, lemma, upos, occ=10, docs=2):
@@ -300,6 +358,102 @@ class ForeignRouteTests(_ForeignHarness, unittest.TestCase):
             self.candidates("To je prijevod besed.", index, breaking_hunspell=True)
         self.assertEqual(ctx.exception.reason, FOREIGN_TOOL_FAILED)
 
+    def test_mixed_case_occurrences_adapt_per_surface(self) -> None:
+        # Per-occurrence case adaptation (order 054-a, R2 review):
+        # the raw options are looked up ONCE per word key (the two
+        # mixed-case surfaces share one key), and the title case is
+        # re-applied from EACH occurrence's own surface - the later
+        # titlecase occurrence must not inherit the first one's
+        # lowercase options.
+        self.hr_dic.write_text("prijevod\n", encoding="utf-8")
+        self.sl_dic.write_text("", encoding="utf-8")
+        index = _ForeignStubIndex()
+        found = self.candidates("prijevod Prijevod.", index)
+        self.assertEqual(
+            [(c.text, c.evidence["coleslaw_suggestions"]) for c in found],
+            [("prijevod", ("prevod",)), ("Prijevod", ("Prevod",))],
+        )
+        modes = [line.split("|")[0] for line in self.log_lines()]
+        self.assertEqual(modes.count("-l"), 2)
+        self.assertEqual(modes.count("-a"), 0)
+
+    def test_unsafe_joiner_keeps_single_token_check(self) -> None:
+        # A legal token unsafe for the line-based bulk protocol
+        # (hyphenated) keeps the existing single-token analyze check
+        # with the same shared deadline; the alphabetic units of the
+        # same pass still go through the bulk list verdicts.
+        self.hr_dic.write_text("prijevod-nik\n", encoding="utf-8")
+        self.sl_dic.write_text("", encoding="utf-8")
+        index = _ForeignStubIndex()
+        found = self.candidates("To je prijevod-nik tu.", index)
+        # The joined input uses the single-token fallback; the
+        # translation output is the unjoined alphabetic form (the
+        # pipeline only accepts alphabetic one-word forms).
+        self.assertEqual(
+            [(c.text, c.evidence["coleslaw_suggestions"]) for c in found],
+            [("prijevod-nik", ("prevodnik",))],
+        )
+        modes = [line.split("|")[0] for line in self.log_lines()]
+        # to/je/tu are unknown to the HR dictionary, so the SL list
+        # call is skipped and the joiner word uses two analyze calls
+        # (HR known, SL unknown) plus the Apertium pipeline.
+        self.assertEqual(modes.count("-l"), 1)
+        self.assertEqual(modes.count("-a"), 2)
+
+    def test_batch_verdict_parity_with_legacy_per_word(self) -> None:
+        # Bulk-versus-legacy parity (order 054-a, R3, fake tools):
+        # the batched pass delivers EXACTLY the candidates the
+        # per-word legacy behavior derives (translation, case
+        # adaptation, spelling gate), with the dictionary verdicts
+        # carried by TWO list calls and ZERO per-word analyze calls.
+        self.hr_dic.write_text("prijevod\n", encoding="utf-8")
+        self.sl_dic.write_text("", encoding="utf-8")
+        index = _ForeignStubIndex(close={"zpisano": ("zapisano",)})
+        found = self.candidates("Prijevod prijevod zpisano besed.", index)
+        self.assertEqual(
+            [(c.text, c.evidence["coleslaw_suggestions"]) for c in found],
+            [
+                ("Prijevod", ("Prevod",)),
+                ("prijevod", ("prevod",)),
+                ("zpisano", ("zapisano",)),
+            ],
+        )
+        modes = [line.split("|")[0] for line in self.log_lines()]
+        self.assertEqual(modes.count("-l"), 2)
+        self.assertEqual(modes.count("-a"), 0)
+
+
+class ForeignBulkProtocolTests(_ForeignHarness, unittest.TestCase):
+    """Order 054-a, R2/R3: the strict bulk list-mode protocol - a
+    corrupted, partial or over-bound tool result is the existing
+    content-free fail-closed tool failure, and the missing-dictionary
+    exit-1-with-empty-stdout of the real Hunspell is a tool failure,
+    never an all-known verdict."""
+
+    def _fail_closed(self, script: str, name: str) -> None:
+        hunspell = self.bin / name
+        _write_exec(hunspell, script)
+        self.hr_dic.write_text("dom\n", encoding="utf-8")
+        self.sl_dic.write_text("", encoding="utf-8")
+        route = ForeignRoute(
+            index=_ForeignStubIndex(), policy=self.policy(hunspell=hunspell)
+        )
+        with self.assertRaises(ForeignToolError) as ctx:
+            foreign_candidates("dom", tokenize("dom", []), [], route)
+        self.assertEqual(ctx.exception.reason, FOREIGN_TOOL_FAILED)
+
+    def test_unexpected_line_is_fail_closed(self) -> None:
+        self._fail_closed(_LIST_JUNK, "hunspell-junk")
+
+    def test_missing_final_terminator_is_fail_closed(self) -> None:
+        self._fail_closed(_LIST_CUT, "hunspell-cut")
+
+    def test_over_bound_output_is_fail_closed(self) -> None:
+        self._fail_closed(_LIST_BIG, "hunspell-big")
+
+    def test_missing_dictionary_is_fail_closed(self) -> None:
+        self._fail_closed(_LIST_MISSING_DIC, "hunspell-nodict")
+
 
 class ForeignRecheckTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -360,10 +514,14 @@ class ForeignScanBudgetTests(unittest.TestCase):
     Deterministic: a scripted monotonic clock and a recording
     subprocess stand-in - no live child, no sleep.  Covers (a) the
     ONE shared deadline started before the token loop and passed to
-    every DISTINCT word unchanged (a per-word reset cannot pass),
-    (b) exhaustion across a word boundary raising the auxiliary tool
+    every CHILD unchanged (a per-child reset cannot pass), (b)
+    exhaustion across a word boundary raising the auxiliary tool
     failure WITHOUT spawning the next child, and (c) the per-child
-    limit for a standalone caller (no deadline)."""
+    limit for a standalone caller (no deadline).
+
+    Order 054-a, R2: the dictionary verdicts are the two bulk list
+    children (mocked at the bounded batch runner); the Apertium
+    stages keep the recording subprocess stand-in."""
 
     class _Clock:
         def __init__(self) -> None:
@@ -391,73 +549,93 @@ class ForeignScanBudgetTests(unittest.TestCase):
         self,
         text: str,
         consumptions: list[float],
-        stdouts: list[bytes],
+        list_outputs: list[bytes],
+        stage_outputs: list[bytes],
         timeouts: list[float],
+        spawns: list[str],
     ) -> list:
         """One foreign_candidates pass over ``text`` with faked
         children: each spawned child consumes the next scripted
         seconds on the fake clock and returns the next scripted
-        stdout."""
+        stdout.  The bulk list children are recorded at the bounded
+        batch runner (their timeout is the remaining shared budget
+        computed by the real _child_timeout); the Apertium stages are
+        recorded at subprocess.run."""
         clock = ForeignScanBudgetTests._Clock()
         consumptions = list(consumptions)
-        stdouts = list(stdouts)
+        list_outputs = list(list_outputs)
+        stage_outputs = list(stage_outputs)
+
+        def fake_list(argv: object, payload: str, deadline: float | None) -> str:
+            timeouts.append(foreign_detection._child_timeout(deadline))
+            clock.advance(consumptions.pop(0))
+            spawns.append("list")
+            return list_outputs.pop(0).decode("utf-8")
 
         def fake_run(args: object, **kwargs: Any) -> SimpleNamespace:
             timeouts.append(float(kwargs["timeout"]))
             clock.advance(consumptions.pop(0))
-            return SimpleNamespace(returncode=0, stdout=stdouts.pop(0))
+            spawns.append("stage")
+            return SimpleNamespace(returncode=0, stdout=stage_outputs.pop(0))
 
         with mock.patch.object(foreign_detection, "time", clock), \
+                mock.patch.object(
+                    foreign_detection, "_run_bounded_batch", fake_list
+                ), \
                 mock.patch.object(foreign_detection.subprocess, "run", fake_run):
             return foreign_candidates(
                 text, tokenize(text, []), [], self.route, DEFAULT_PROTECTION_POLICY
             )
 
     def test_scan_deadline_shared_across_distinct_words(self) -> None:
-        # Two DISTINCT words, 12 children each (2 hunspell + 10
-        # apertium stages).  The first word consumes 4.0s up front
-        # and 0.5s per remaining child (9.5s total); the second
-        # word's children must see the SAME deadline - its first
-        # child gets the 0.5s REMAINING, never a fresh 10.0s.
+        # Two DISTINCT words: the two bulk list children plus the ten
+        # Apertium stages of EACH word share ONE deadline (the first
+        # list child consumes 2.0s up front, then 0.25s per child).
+        # The second word's children must see the CONTINUING
+        # remainder of the same deadline, never a fresh 10.0s.
         timeouts: list[float] = []
+        spawns: list[str] = []
         found = self._run_pass(
             "prijevod prijevoda",
-            [4.0] + [0.5] * 11 + [0.0] * 12,
-            [b"*\n", b"# prijevod 0\n"] + [b"prevod/\n"] * 10
-            + [b"*\n", b"# prijevoda 0\n"] + [b"prevoda/\n"] * 10,
+            [2.0] + [0.25] * 21,
+            [b"", b"prijevod\nprijevoda\n"],
+            [b"prevod/\n"] * 10 + [b"prevoda/\n"] * 10,
             timeouts,
+            spawns,
         )
         self.assertEqual(
             [(c.text, c.evidence["coleslaw_suggestions"]) for c in found],
             [("prijevod", ("prevod",)), ("prijevoda", ("prevoda",))],
         )
+        self.assertEqual(spawns, ["list", "list"] + ["stage"] * 20)
         self.assertEqual(
             timeouts,
-            [10.0, 6.0, 5.5, 5.0, 4.5, 4.0, 3.5, 3.0, 2.5, 2.0, 1.5, 1.0]
-            + [0.5] * 12,
+            [10.0, 8.0, 7.75, 7.5, 7.25, 7.0, 6.75, 6.5, 6.25, 6.0, 5.75, 5.5,
+             5.25, 5.0, 4.75, 4.5, 4.25, 4.0, 3.75, 3.5, 3.25, 3.0],
         )
 
     def test_scan_exhaustion_across_word_boundary(self) -> None:
-        # The first word consumes 7.0s in its FIRST child; its
-        # remaining 11 children and the second word's first child all
-        # see the same shared deadline (3.0s left).  The second
-        # word's first child then consumes the last 3.0s, so its
-        # SECOND child must raise the auxiliary tool failure BEFORE
-        # any spawn - a per-word deadline reset would never fail
-        # here.
+        # The first list child consumes 7.0s; the second sees the
+        # SAME shared deadline (3.0s left) and consumes it all, so
+        # the FIRST Apertium stage of the first word must raise the
+        # auxiliary tool failure BEFORE any spawn - a per-child
+        # deadline reset would never fail here.
         timeouts: list[float] = []
+        spawns: list[str] = []
         with self.assertRaises(ForeignToolError) as ctx:
             self._run_pass(
                 "prijevod prijevoda",
-                [7.0] + [0.0] * 11 + [3.0, 0.0],
-                [b"*\n", b"# prijevod 0\n"] + [b"prevod/\n"] * 10
-                + [b"*\n", b"# prijevoda 0\n"],
+                [7.0, 3.0, 0.0],
+                [b"", b"prijevod\nprijevoda\n"],
+                [b"prevod/\n"] * 10 + [b"prevoda/\n"] * 10,
                 timeouts,
+                spawns,
             )
         self.assertEqual(ctx.exception.reason, FOREIGN_TOOL_FAILED)
-        # 12 children for the first word, ONE for the second, then
-        # the exhausted shared budget fails closed.
-        self.assertEqual(timeouts, [10.0] + [3.0] * 12)
+        # Two list children, then the exhausted shared budget fails
+        # closed before the next spawn.
+        self.assertEqual(timeouts, [10.0, 3.0])
+        self.assertEqual(spawns, ["list", "list"])
 
     def test_standalone_scan_keeps_per_child_limit(self) -> None:
         # A standalone caller (no shared deadline - the composed-view

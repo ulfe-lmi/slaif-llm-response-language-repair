@@ -738,11 +738,21 @@ the exact gap between pair tokens or over a target unit is respected — the
 route never targets across a protected gap and never rewrites a protected
 unit.  When `[foreign]` is active, the demonstrated foreign-word route
 (`foreign_detection.py`) uses the operator's startup-validated Hunspell/
-Apertium resources through bounded local subprocesses only (argv arrays, never
-a shell, one isolated word per call, bounded stdout, hard timeout): an
-eligible court-index-unknown word gains its `hbs-slv` translation option
-(Croatian-dictionary-known, Slovenian-dictionary-unknown, differing from the
-original) and its attested close spellings.  Both routes' candidates merge
+Apertium resources through bounded local subprocesses only (argv arrays,
+never a shell, bounded stdout, hard timeout): the pure dictionary-KNOWN
+checks of one scan are batched into finite source-ordered chunks per
+dictionary in Hunspell list mode under the ONE shared scan deadline (the
+strict parse accepts only exact deduplicated input units, each chunk's
+worst-case echo is bounded by the output cap, and any unexpected line,
+repeated echo, missing final terminator, over-bound capture or
+nonzero-exit-beyond-list-mode result is the existing content-free tool
+failure), a token that is unsafe for that line-based bulk protocol keeps
+the existing isolated single-word analyze call under the same shared
+deadline, and the `hbs-slv` translation remains one word at a time: an
+eligible court-index-unknown word gains its translation option
+(Croatian-dictionary-known, Slovenian-dictionary-unknown, differing from
+the original) and its attested close spellings.  Both routes' candidates
+merge
 into the unchanged deterministic selection AFTER the COLESLAW pass and BEFORE
 ranking — the score sort, strict non-overlap and the length-scaled maximum of
 stage 4 above — and their options are carried NOWHERE except the GaMS route's
@@ -988,12 +998,16 @@ rows. ALL mapping, rebasing, stale-neighbor, barrier, protection and
 whole-token proofs, and the combined exact-patch validation, stay mandatory
 in both post-LLM-verification modes; each named proof is an all-true
 `[protection]` default (§7.1), and this function is never skipped. A
-surviving grammar-route edit (order 051-a) additionally survives ONLY if the
-route re-derives its replacement for the exact rebased slice in the composed
-validation view — the view excludes the record's own edit, so a standalone fix
-is never self-defeating; only genuinely interacting groups are bitten, and a
-surviving replacement the view no longer positively supports is rejected with
-the group rebuilt from the original.
+surviving domain-route edit (grammar or foreign, order 051-a) additionally
+survives ONLY if the route re-derives its replacement for the exact rebased
+slice in the composed validation view — the recheck hook receives the
+record's IMMUTABLE identity alongside that slice (order 054-a), so the
+dispatch never re-searches records by coordinate, where the rebased bounds
+differ from the original bounds once an earlier length-changing edit is
+composed; the view excludes the record's own edit, so a standalone fix is
+never self-defeating; only genuinely interacting groups are bitten, and a
+surviving replacement the view no longer positively supports is rejected
+with the group rebuilt from the original.
 
 The final text is composed from untouched original slices plus approved
 replacements. Text equality and HTTP-byte equality are distinct: with no change
@@ -1537,3 +1551,14 @@ runtime law, and never rewrite historical seeds to hide a revision.
 | Bounded change | Two more strict keys in the same `[display]` table (`allow_markdown_runtime`, exact boolean, default `false`; `markdown_runtime_token`, exact nonempty single-line token without surrounding whitespace, required when enabled) and the request-scoped runtime trigger: the latest user text message of one eligible plain-text request (Responses string input or message `input_text` parts; Chat `messages` text parts) is scanned for a line that EQUALS the exact token (no surrounding whitespace; quoted lines, fenced code blocks with matching-run closers and quoted-paragraph lazy continuations, and substrings never trigger; `CRLF` a real terminator); a match removes exactly those directive lines (line plus one adjacent terminator) before upstream forwarding with the framing reconstructed for the changed body, activates the display for that one request alone (effective switch = permanent OR runtime) even when `mark_spans` is false, and is recorded as request-local handler state reset at every entry point so it cannot persist across requests, concurrency, retries or cancellation; unmatched, disabled or unsupported input forwards the original bytes and framing unchanged; the response-side display eligibility, metadata proof and conservative skips are unchanged. |
 | Preserved | The default-off wire, request bytes and startup behavior byte-identical; detection, review, acceptance, selection, budgets, envelopes and failure semantics; the 053-a permanent switch and its metadata contract; the pinned Pandoc 3.7.0.2; historical revision records 18.1–18.16, PLAN/CRITICAL and every unrelated default. |
 | Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; focused real-listener ingress checks (trigger stripped upstream plus trigger-only marking with the permanent switch false, the next request unmarked and byte-identical, older-message, quoted, fenced, quoted-continuation and substring negatives, disabled-token and permanent-only cases, both inbound routes, config startup refusals) and the 053-a focused marking checks are actual and source-bound under the pinned Pandoc; final CI recorded independently. No future pass claim. |
+
+### 18.18 Current revision (2.16, 2026-12-24)
+
+| Field | Value |
+| --- | --- |
+| Accepted base | `39688b5a86e28fbe42d7d2877e0b760ef78bb2a3` |
+| Prior architecture | 2.15, SHA-256 `c3b093b1affd64399fdc7343b8cff631f79cd0b512523c2f8043f84a49d2ac95` |
+| Authority and class | Owner: corrected the two proven runtime blockers of the opt-in domain routes before further repair-policy improvements (order 054-a; provenance H: owner authorized all five proposed Trubar improvements, A: exact-span patching and bounded optional grammar/foreign routes per sections 9, 12 and 14, E: StopIteration reproduced on Neumann in the actual RepairEngine and independently in a two-edit synthetic reproducer, and the real per-word Hunspell spawn exceeded the shared 10-second scan budget on the controlled paragraph while the real list-mode prototype returned the same ordered candidates and dictionary verdicts). D0 reversible correction within the opt-in routes, shipped disabled. |
+| Bounded change | Two runtime corrections in the existing opt-in routes. (1) Composed-result domain recheck (grammar AND foreign): the recheck hook now receives the record's IMMUTABLE identity alongside the exact rebased slice of the composed validation view, so the route dispatch keys off that identity and never re-searches records by coordinate, where the rebased bounds differ from the original bounds once an earlier length-changing edit is composed (the proven StopIteration under the actual RepairEngine with an earlier shrinking or expanding edit plus a later domain candidate); the exact-slice re-derivation, the failure boundaries and the rejection-with-group semantics are unchanged. (2) Foreign-route dictionary verdicts: the pure dictionary-KNOWN checks of one scan are batched into finite source-ordered chunks per dictionary in Hunspell list mode under the SAME one shared scan deadline, with a bounded temporary-file stdin and a bounded stdout reader enforcing the remaining deadline (an over-bound capture is a truncated verdict, never an unbounded buffer or a silent slice); the strict parse accepts only exact deduplicated input units validated against the current chunk; list mode accepts exit 0 only, so the real tool's missing-dictionary exit-1-with-empty-stdout is the tool failure, never an all-known verdict; a legal token unsafe for the line-based bulk protocol keeps the existing single-word analyze call under the same shared deadline; the Apertium hbs-slv translation, the spelling gate, the per-occurrence case adaptation, the option order, the four-option bound, the per-scan cache and every fail-closed boundary are unchanged. |
+| Preserved | The runtime defaults (both routes shipped `false`), the selectors, the config keys and the startup validation; detection, selection, acceptance, budgets, envelopes and failure semantics outside the two corrections; the single-input analyze runner and the Apertium stage runner byte-semantics; the exact original edits and the cancellation/operational-error semantics; the pinned Pandoc 3.7.0.2; historical revision records 18.1-18.17, PLAN/CRITICAL and every unrelated default. |
+| Projections and evidence | Compact architecture, distillation map, manifest and generated-file identities synchronized against the accepted base; the focused engine regressions for the shrinking and expanding preceding edits (intended exact applied edits, no exception) and the composed re-derivation veto (the rebased-slice refusal preserves the surviving edits and the immutable original), the focused foreign suite for the strict bulk protocol (corrupted, partial, over-bound and missing-dictionary output, per-surface case adaptation, joiner fallback, bulk-versus-legacy parity with fewer dictionary subprocesses), the re-scripted shared-deadline budget tests, and the real-tool evidence under the qualified local Hunspell/Apertium (transport, a short Croatian conversion, verdict and candidate parity, fewer subprocess calls, and an isolated medium-length scan under the existing 10-second deadline) are actual and source-bound; final CI recorded independently. No future pass claim. |
