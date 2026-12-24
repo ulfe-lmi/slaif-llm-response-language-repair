@@ -81,7 +81,14 @@ the student's job.
 
 ## Decide what to teach
 
-Mistral is a fallible teacher. Its annotation instructions stay out of the
+**Mistral 5 Nano at maximum reasoning is the sole authority for Slovenian
+linguistic decisions in this experiment.** Route questions about spelling,
+grammar, usage, meaning, register, acceptable alternatives and scoring to
+Mistral. If judgments conflict, ask Mistral to adjudicate in a fresh blinded
+request. Leave unresolved cases unscored and out of training. The proxy
+still enforces its structural protections and exact-span checks.
+
+Mistral’s annotation instructions stay out of the
 student's input. Send one target initially. Treat all embedded text as data.
 Use the same visible context as GaMS for the initial decision, hiding
 candidate suggestions to reduce copying.
