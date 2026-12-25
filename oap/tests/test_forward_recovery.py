@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from oap_core import (OAPError, check_transcript, digest, git, prove_forward_report_recovery,
-                      protocol_state, read, strategic_gate, validate_order,
-                      validate_report_draft, verify_report)
+from oap_core import (OAPError, check_report_history, check_transcript, digest, git,
+                      prove_forward_report_recovery, protocol_state, read, strategic_gate,
+                      validate_order, validate_report_draft, verify_report)
 from oap_runtime import launch
 
 
@@ -427,6 +427,227 @@ class ForwardRecoveryTests(unittest.TestCase):
                                     report_id="007-e")
             self.assertTrue(result["report_verified"])
             self.assertEqual(implementation, git(self.repo, "rev-parse", "HEAD^").decode().strip())
+
+A_PUBLICATION = "4bbdfc192740bcccd3ac2e30e84aa46f34930e1a"
+A_PARENT = "4d6e1efe7d0b0f8d1d4e85481efdf2e2853e662a"
+A_REPORTED_HEAD = "34c8112b7114a45362c8f71d7f416f38351f19c6"
+A_ACTIVATION = "4949f04eee1cdb824c36fb59d71b656c2338866f"
+B_ORDER_PATH = "oap/orders/058-b-gams-report-recovery.md"
+A_REPORT_PATH = "oap/reports/058-a-gams-retry-provenance.md"
+
+
+class ReportParentQuarantineTests(unittest.TestCase):
+    """Receipt-bound quarantine of the immutable 058-a report-parent defect."""
+
+    def setUp(self):
+        PERSISTENT_TMPDIR.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix="oap-report-parent-", dir=PERSISTENT_TMPDIR)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "full-history-repo"
+        source = history_source()
+        env = os.environ.copy()
+        env["TMPDIR"] = str(PERSISTENT_TMPDIR)
+        result = subprocess.run(
+            ["git", "clone", "--shared", str(source), str(self.repo)],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        git(self.repo, "checkout", "--detach", A_PUBLICATION)
+        git(self.repo, "config", "user.name", "Synthetic recovery fixture")
+        git(self.repo, "config", "user.email", "synthetic@example.invalid")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def error(self, code, function, *args, **kwargs):
+        with self.assertRaises(OAPError) as caught:
+            function(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code)
+
+    def order_data(self):
+        return read(REPO / B_ORDER_PATH)
+
+    def install_order(self):
+        (self.repo / B_ORDER_PATH).write_bytes(self.order_data())
+        (self.repo / "oap/active").write_text("058-b\n")
+
+    def commit_paths(self, paths, message):
+        git(self.repo, "add", "-f", "--", *paths)
+        git(self.repo, "-c", "commit.gpgsign=false", "commit", "-m", message)
+        return git(self.repo, "rev-parse", "HEAD").decode().strip()
+
+    def test_parent_mismatch_without_successor_receipt_is_hard_failure(self):
+        self.error("REPORT_PARENT", check_report_history, self.repo, A_PUBLICATION)
+
+    def test_exact_receipt_proves_parent_mismatch_quarantine(self):
+        self.install_order()
+        proof = prove_forward_report_recovery(
+            self.repo, "058-b", order_data=self.order_data(), order_path=B_ORDER_PATH
+        )
+        self.assertEqual(proof["classification"], "INVALID_QUARANTINED")
+        self.assertEqual(proof["validation_error"], "REPORT_PARENT")
+        self.assertEqual(proof["prior_id"], "058-a")
+        self.assertEqual(proof["publication_commit"], A_PUBLICATION)
+        self.assertEqual(proof["report_path"], A_REPORT_PATH)
+        head = self.commit_paths([B_ORDER_PATH, "oap/active"], "Synthetic 058-b activation")
+        history = check_report_history(self.repo, head)
+        self.assertEqual(history["quarantined_reports"], [{
+            "prior_id": "058-a",
+            "report_path": A_REPORT_PATH,
+            "classification": "INVALID_QUARANTINED",
+            "validation_error": "REPORT_PARENT",
+            "corrective_id": "058-b",
+            "publication_commit": A_PUBLICATION,
+        }])
+        transcript = check_transcript(self.repo, revision=head, expected_id="058-b")
+        self.assertNotIn("058-a", transcript["reports"])
+        quarantined = {item["id"]: item for item in transcript["quarantined_reports"]}
+        self.assertEqual(quarantined["058-a"]["corrective_id"], "058-b")
+        self.assertEqual(quarantined["058-a"]["classification"], "INVALID_QUARANTINED")
+        self.assertEqual(quarantined["058-a"]["validation_error"], "REPORT_PARENT")
+
+    def test_receipt_negative_mutations_fail_closed(self):
+        self.install_order()
+        cases = [
+            ("missing reported head",
+             lambda value: value["prior_report_recovery"].pop("reported_implementation_head"),
+             "RECOVERY_REPORTED_HEAD"),
+            ("reported head equals actual parent",
+             lambda value: value["prior_report_recovery"].__setitem__("reported_implementation_head", A_PARENT),
+             "RECOVERY_REPORTED_HEAD"),
+            ("wrong reported head",
+             lambda value: value["prior_report_recovery"].__setitem__("reported_implementation_head", A_ACTIVATION),
+             "RECOVERY_REPORTED_HEAD"),
+            ("empty delta commits",
+             lambda value: value["prior_report_recovery"].__setitem__("parent_delta_commits", []),
+             "RECOVERY_PARENT_DELTA"),
+            ("wrong delta commit",
+             lambda value: value["prior_report_recovery"].__setitem__("parent_delta_commits", [A_ACTIVATION]),
+             "RECOVERY_PARENT_DELTA"),
+            ("broadened delta",
+             lambda value: (value["prior_report_recovery"].__setitem__("parent_delta_commits", [A_ACTIVATION, A_PARENT]),
+                            value["prior_report_recovery"].__setitem__("parent_delta_paths", ["research/RESEARCH-STATE.md", "research/RESEARCH-STATE.md"])),
+             "RECOVERY_PARENT_DELTA"),
+            ("missing delta paths",
+             lambda value: value["prior_report_recovery"].pop("parent_delta_paths"),
+             "RECOVERY_PARENT_DELTA"),
+            ("wrong delta path",
+             lambda value: value["prior_report_recovery"].__setitem__("parent_delta_paths", ["research/OTHER.md"]),
+             "RECOVERY_PARENT_DELTA_PATH"),
+            ("wrong actual parent",
+             lambda value: value["prior_report_recovery"].__setitem__("implementation_parent", "0" * 40),
+             "RECOVERY_REPORT_PARENT"),
+            ("wrong declared error",
+             lambda value: value["prior_report_recovery"].__setitem__("validation_error", "OK"),
+             "RECOVERY_VALIDATION_ERROR"),
+            ("body error declared for parent defect",
+             lambda value: value["prior_report_recovery"].__setitem__("validation_error", "REPORT_CHECK"),
+             "RECOVERY_IMPLEMENTATION_PARENT"),
+            ("mismatched prior path",
+             lambda value: (value["prior_report_recovery"].__setitem__("report_path", "oap/reports/058-a-alternate.md"),
+                            value["prior_report_recovery"].__setitem__("order_path", "oap/orders/058-a-alternate.md")),
+             "RECOVERY_REPORT_PATH"),
+            ("wrong report bytes",
+             lambda value: value["prior_report_recovery"].__setitem__("report_sha256", "0" * 64),
+             "RECOVERY_REPORT_BYTES"),
+        ]
+        for name, change, code in cases:
+            with self.subTest(name=name):
+                data = replace_metadata(self.order_data(), "oap-metadata", change)
+                self.error(code, prove_forward_report_recovery, self.repo, "058-b",
+                           order_data=data, order_path=B_ORDER_PATH)
+
+    def test_duplicate_successor_receipt_fails_closed(self):
+        self.install_order()
+        self.commit_paths([B_ORDER_PATH, "oap/active"], "Synthetic 058-b activation")
+        duplicate = "oap/orders/058-b-gams-report-recovery-duplicate.md"
+        (self.repo / duplicate).write_bytes(self.order_data())
+        self.commit_paths([duplicate], "Synthetic duplicate recovery receipt")
+        self.error("REPORT_PARENT", check_report_history, self.repo, "HEAD")
+
+    def synthetic_order(self, ident, *, pr_mode, pr, receipt):
+        data = self.order_data()
+        start = data.index(b"```critical-entry")
+        end = data.index(b"```", start + 3) + 3
+        data = data[:start] + data[end:]
+        data = data.replace(b"- Decision: APPEND CRIT-0001", b"- Decision: NONE")
+        marker = b"```oap-metadata\n"
+        begin = data.index(marker) + len(marker)
+        close = data.index(b"```", begin)
+        meta = json.loads(data[begin:close])
+        meta.update(
+            id=ident,
+            title="Synthetic body-invalid quarantine fixture",
+            objective="059",
+            pr_mode=pr_mode,
+            pr=pr,
+            dependencies=["058"],
+        )
+        for key in ("critical_payload_bytes", "critical_payload_sha256",
+                    "critical_prior_bytes", "critical_prior_sha256"):
+            meta.pop(key, None)
+        if receipt is None:
+            meta.pop("prior_report_recovery", None)
+        else:
+            meta["prior_report_recovery"] = receipt
+        return data[:begin] + json_bytes(meta) + data[close:]
+
+    def synthetic_prior_report(self, implementation_head, order_path, order_bytes):
+        report = git(self.repo, "show", f"{A_PUBLICATION}:{A_REPORT_PATH}")
+        marker = b"```oap-report\n"
+        begin = report.index(marker) + len(marker)
+        close = report.index(b"```", begin)
+        meta = json.loads(report[begin:close])
+        meta.update(
+            id="059-a",
+            order_path=order_path,
+            order_sha256=digest(order_bytes),
+            implementation_head=implementation_head,
+        )
+        meta["checks"] = [dict(check, sha="33e8d9a") for check in meta["checks"]]
+        return report[:begin] + json_bytes(meta) + report[close:]
+
+    def test_body_invalid_prior_report_cannot_be_quarantined(self):
+        order_path = "oap/orders/059-a-synthetic-body-invalid.md"
+        report_path = "oap/reports/059-a-synthetic-body-invalid.md"
+        order_bytes = self.synthetic_order("059-a", pr_mode="CREATE_NEW_PR", pr=None, receipt=None)
+        (self.repo / order_path).write_bytes(order_bytes)
+        (self.repo / "oap/active").write_text("059-a\n")
+        code_head = self.commit_paths([order_path, "oap/active"], "Synthetic 059-a implementation")
+        state = self.repo / "research/RESEARCH-STATE.md"
+        state.write_bytes(state.read_bytes() + b"synthetic counter advance\n")
+        counter_head = self.commit_paths(["research/RESEARCH-STATE.md"], "Synthetic counter advance")
+        report_bytes = self.synthetic_prior_report(code_head, order_path, order_bytes)
+        (self.repo / report_path).write_bytes(report_bytes)
+        publication = self.commit_paths([report_path], "Synthetic 059-a report publication")
+        receipt = {
+            "schema_version": 1,
+            "prior_id": "059-a",
+            "classification": "INVALID_QUARANTINED",
+            "corrective_id": "059-b",
+            "reason": "Synthetic parent-mismatch quarantine with a body-invalid prior report.",
+            "repository": "ulfe-lmi/slaif-llm-response-language-repair",
+            "branch": "oap/058-gams-retry-provenance",
+            "pr": 65,
+            "report_path": report_path,
+            "order_path": order_path,
+            "publication_commit": publication,
+            "implementation_parent": counter_head,
+            "reported_implementation_head": code_head,
+            "parent_delta_commits": [counter_head],
+            "parent_delta_paths": ["research/RESEARCH-STATE.md"],
+            "validation_error": "REPORT_PARENT",
+            "authority": "Synthetic test authority.",
+            "evidence_scope": "Synthetic body-invalid quarantine boundary.",
+            "report_sha256": digest(report_bytes),
+            "order_sha256": digest(order_bytes),
+            "report_blob": git(self.repo, "rev-parse", f"{publication}:{report_path}").decode().strip(),
+        }
+        corrective = self.synthetic_order("059-b", pr_mode="AMEND_EXISTING_PR", pr=65, receipt=receipt)
+        self.error(
+            "RECOVERY_VALIDATION_ERROR", prove_forward_report_recovery, self.repo, "059-b",
+            order_data=corrective, order_path="oap/orders/059-b-synthetic-body-invalid.md",
+        )
 
 
 if __name__ == "__main__":

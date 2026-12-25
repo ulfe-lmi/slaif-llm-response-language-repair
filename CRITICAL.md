@@ -247,3 +247,57 @@ Tests use disposable synthetic registers only.
 ## 8. Appended entries and dispositions
 
 No actual entries or human adjudications have been recorded in this seed.
+## CRIT-0001 — Exact quarantine for one immutable report-parent mismatch
+
+- **Status:** OPEN — HUMAN ADJUDICATION REQUIRED
+- **Introduced by:** PR #65 / OAP objective 058-b
+- **Category:** data integrity
+- **Severity:** high
+- **Decision confidence:** medium
+- **Required human gate:** Before development merge of PR #65
+- **Affected components:** OAP report validation, forward recovery, report history, transcript checking
+
+### Dilemma
+The immutable 058-a report has a valid body but names implementation head 34c8112 while its report-only commit's actual first parent is 4d6e1ef. The 4d6e1ef commit is a single-path report-counter update. The existing recovery contract excludes REPORT_PARENT and cannot transition to a corrective same-PR order.
+
+### Decision taken
+Provisionally allow an exact, receipt-bound REPORT_PARENT recovery only for the 058-a report described in order 058-b. The original report remains INVALID_QUARANTINED and is never accepted.
+
+### Reasoning
+A strict, immutable quarantine preserves the report-history invariant and permits a later order to correct the counter and finish the same PR. The implementation will pin the prior report/order bytes, publication commit, claimed implementation head, actual parent and the one intervening counter commit. It will not relax ordinary report validation or accept the invalid report.
+
+### Alternatives considered
+Block PR #65 permanently; rewrite or amend the immutable report; bypass the report-history check; or add a narrowly receipt-proven quarantine path. Rewriting and bypassing violate the OAP integrity contract. Permanent blocking leaves no safe route for the already-published error. The constrained quarantine is reversible before merge and preserves the invalid classification.
+
+### Strongest argument that this decision is wrong
+Even a narrow parent-mismatch recovery may normalize a broken publication chain or provide a pattern that future authors use to launder invalid report ancestry. The safer policy may be to reject all parent mismatches and close the PR without merge.
+
+### Assumptions
+The receipt can prove exact original bytes and the complete first-parent chain; the only intervening commit is the counter-only commit named by 058-b; the strict validator remains unchanged; quarantine never counts as acceptance. Any unlisted commit, path, byte or report validation error falsifies these assumptions.
+
+### Failure mode and blast radius
+If the receipt or matching is weak, report history could accept a false or disconnected report. Impact is to OAP audit trust and PR #65's record; no proxy behavior, model data or deployment changes.
+
+### Mitigations and evidence
+Use immutable Git object identities, exact byte hashes, same-repository PR and branch checks, exact single-commit/path proof, successor suffix binding, unique recovery linkage, and negative tests for every mismatch. Keep the report explicitly INVALID_QUARANTINED and block PR #65 merge until human ACCEPTED.
+
+### Reversibility and rollback
+Before merge, reject the order or change the code/order under a later same-PR correction while preserving all historical bytes. If rejected, do not merge PR #65; no production state changes.
+
+### Safe autonomous continuation
+Implement and test the isolated recovery and counter correction, publish an accurate 058-b report, and complete final-head CI. Do not merge PR #65, deploy, alter private teacher plans or classify the 058-a report as valid.
+
+### Exact human gate
+Development merge of PR #65 after final review and required CI; no deployment authority is implied.
+
+### Exact question for the human adjudicator
+Do you accept the narrowly bounded REPORT_PARENT recovery for the exact immutable 058-a report, with the receipt proof and merge restriction stated above?
+
+### Strategic attestation
+ALL FIVE CRITICAL-ENTRY CONDITIONS SATISFIED
+
+### Human disposition
+PENDING — append separately; do not edit this entry.
+
+### Resolution
+PENDING — cleared only by the latest appended human ACCEPTED disposition.
