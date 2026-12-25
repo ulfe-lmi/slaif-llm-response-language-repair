@@ -117,8 +117,12 @@ REPORT_HISTORY_MANIFEST = {
 }
 REPORT_HISTORY_MANIFEST_PATH = "oap/REPORT-HISTORY-INCIDENTS.json"
 HISTORY_CHECK_NAME = "OAP report history"
-FORWARD_RECOVERY_VALIDATION_ERRORS = ("REPORT_CHECK", "REPORT_FIELD")
+FORWARD_RECOVERY_VALIDATION_ERRORS = ("REPORT_CHECK", "REPORT_FIELD", "REPORT_PARENT")
 FORWARD_RECOVERY_SCHEMA = 1
+# Report paths for which a receipt-bound quarantine proof is currently in
+# flight: nested history checks treat exactly those paths as quarantined,
+# never re-proving (recursion guard) and never silently accepting.
+_RECOVERY_IN_FLIGHT: set[str] = set()
 
 
 class OAPError(Exception):
@@ -441,6 +445,51 @@ def _require_commit_parent_and_path(repo, commit, parent, path):
     require(_commit_paths(repo, commit) == [path], "REPORT_ONLY_PATH")
 
 
+def _quarantine_recognition(repo, resolved, report_path, *, index):
+    """Receipt-bound quarantine recognition for exactly one report path.
+
+    Returns the structural recovery proof when the tree at ``resolved`` holds
+    a unique successor order whose prior_report_recovery receipt quarantines
+    this exact report and that proof succeeds; None when no such proof
+    exists, so the caller fails closed.  A proof already in flight for this
+    path (a nested history check inside the recovery itself) is reported as
+    an in-flight quarantine instead of being re-proven."""
+    if report_path in _RECOVERY_IN_FLIGHT:
+        return {"in_flight": True, "report_path": report_path,
+                "classification": "INVALID_QUARANTINED"}
+    match = TRANSCRIPT_FILENAME_RE.fullmatch(Path(report_path).name)
+    if match is None:
+        return None
+    ident = match["id"]
+    candidates = []
+    raw = git(repo, "ls-tree", "-r", "--name-only", resolved, "--",
+              "oap/orders").decode("utf-8", "strict")
+    for order_path in raw.splitlines():
+        if not order_path.startswith("oap/orders/"):
+            continue
+        order_match = TRANSCRIPT_FILENAME_RE.fullmatch(Path(order_path).name)
+        if order_match is None or order_match["id"] == ident:
+            continue
+        try:
+            order_meta = metadata(git_blob(repo, resolved, order_path), "oap-metadata")
+        except OAPError:
+            continue
+        receipt = order_meta.get("prior_report_recovery")
+        if isinstance(receipt, dict) and receipt.get("prior_id") == ident:
+            candidates.append((order_path, order_meta))
+    if len(candidates) != 1:
+        return None
+    order_path, order_meta = candidates[0]
+    order_data = git_blob(repo, resolved, order_path)
+    try:
+        order = validate_order(order_data, repo, order_meta["id"], Path(order_path).name)
+        return _historical_report_recovery(repo, order, order_data,
+                                           history_revision=resolved,
+                                           transcript_index=index)
+    except OAPError:
+        return None
+
+
 def check_report_history(repo, revision="HEAD", *, index=False, require_manifest=False):
     """Enforce add-once report history and the two frozen historical incidents."""
     repo = safe_path(repo, kind="dir")
@@ -471,6 +520,7 @@ def check_report_history(repo, revision="HEAD", *, index=False, require_manifest
     incidents = {entry["path"]: entry for entry in REPORT_HISTORY_MANIFEST["incidents"]}
     known = []
     mutations = []
+    quarantined = []
     for path in sorted(tree_paths):
         path_events = by_path.get(path, [])
         require(path_events, "REPORT_HISTORY_NO_TOUCH", path)
@@ -500,13 +550,33 @@ def check_report_history(repo, revision="HEAD", *, index=False, require_manifest
         report_meta = metadata(data, "oap-report")
         implementation = report_meta.get("implementation_head")
         require(SHA_RE.fullmatch(str(implementation or "")), "REPORT_HISTORY_IMPLEMENTATION_HEAD", path)
-        _require_commit_parent_and_path(repo, event["commit"], implementation, path)
+        require(_commit_paths(repo, event["commit"]) == [path], "REPORT_ONLY_PATH", path)
+        parents = git(repo, "rev-list", "--parents", "-n", "1", event["commit"]).decode().split()
+        require(len(parents) == 2, "REPORT_PARENT", path)
+        if parents[1] != implementation:
+            proof = _quarantine_recognition(repo, resolved, path, index=index)
+            require(proof is not None, "REPORT_PARENT", path)
+            if proof.get("in_flight"):
+                quarantined.append({"report_path": path,
+                                    "classification": "INVALID_QUARANTINED",
+                                    "in_flight": True})
+            else:
+                quarantined.append({
+                    "prior_id": proof["prior_id"],
+                    "report_path": path,
+                    "classification": proof["classification"],
+                    "validation_error": proof["validation_error"],
+                    "corrective_id": proof["id"],
+                    "publication_commit": proof["publication_commit"],
+                })
+            continue
     require(set(mutations) == set(incidents).intersection(tree_paths), "REPORT_HISTORY_MUTATION_SET")
     return {
         "result": "valid",
         "revision": resolved,
         "known_incidents": known,
         "frozen_mutation_paths": sorted(mutations),
+        "quarantined_reports": quarantined,
         "report_count": len(tree_paths),
     }
 
@@ -1011,7 +1081,7 @@ def _prove_transcript_recovery_context(repo, publication, new_order, new_order_d
 def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
                                 transcript_revision=None, transcript_index=False,
                                 transcript_report_data=None, transcript_report_path=None,
-                                new_order_path=None):
+                                new_order_path=None, history_revision=None):
     """Prove a published invalid report can only be followed by its exact next order.
 
     This is deliberately a structural proof.  It never repairs or treats the prior
@@ -1042,6 +1112,20 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
     require(COMMIT_RE.fullmatch(str(publication or "")), "RECOVERY_PUBLICATION_COMMIT")
     require(COMMIT_RE.fullmatch(str(implementation_parent or "")), "RECOVERY_IMPLEMENTATION_PARENT")
     require(recovery.get("validation_error") in FORWARD_RECOVERY_VALIDATION_ERRORS, "RECOVERY_VALIDATION_ERROR")
+    parent_mismatch = recovery.get("validation_error") == "REPORT_PARENT"
+    reported_head = recovery.get("reported_implementation_head")
+    delta_commits = recovery.get("parent_delta_commits")
+    delta_paths = recovery.get("parent_delta_paths")
+    if parent_mismatch:
+        # A parent-mismatch receipt must additionally pin the claimed code head
+        # and the complete first-parent delta between it and the actual parent.
+        require(COMMIT_RE.fullmatch(str(reported_head or "")), "RECOVERY_REPORTED_HEAD")
+        require(reported_head != implementation_parent, "RECOVERY_REPORTED_HEAD")
+        require(isinstance(delta_commits, list) and delta_commits and
+                all(type(c) is str and COMMIT_RE.fullmatch(c) for c in delta_commits),
+                "RECOVERY_PARENT_DELTA")
+        require(isinstance(delta_paths, list) and len(delta_paths) == len(delta_commits) and
+                all(type(p) is str and p for p in delta_paths), "RECOVERY_PARENT_DELTA")
     require(recovery.get("authority") and meaningful(recovery.get("authority")), "RECOVERY_AUTHORITY")
     require(recovery.get("evidence_scope") and meaningful(recovery.get("evidence_scope")), "RECOVERY_EVIDENCE_SCOPE")
     report_sha = recovery.get("report_sha256")
@@ -1068,17 +1152,43 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
     prior_report_meta = metadata(prior_report["data"], "oap-report")
     require(prior_report_meta.get("id") == prior_id, "RECOVERY_REPORT_ID")
     require(prior_report_meta.get("order_path") == order_path, "RECOVERY_REPORT_ORDER")
-    require(prior_report_meta.get("implementation_head") == implementation_parent, "RECOVERY_IMPLEMENTATION_PARENT")
     require(prior_report_meta.get("pr_mode") == prior_order_meta["pr_mode"], "RECOVERY_PRIOR_PR")
     require(prior_report_meta.get("pr") == new_order["pr"], "RECOVERY_PRIOR_PR")
     if prior_order_meta["pr_mode"] == "AMEND_EXISTING_PR":
         require(prior_report_meta.get("pr") == prior_order_meta["pr"], "RECOVERY_PRIOR_PR")
-    try:
-        validate_report(prior_report["data"], prior_order_meta, prior_order["data"], order_path)
-    except OAPError as error:
-        require(error.code == recovery.get("validation_error"), "RECOVERY_VALIDATION_ERROR", error.code)
+    if parent_mismatch:
+        # The receipt quarantines the commit-parent defect only: the body must
+        # itself be fully valid, and the first-parent chain from the claimed
+        # code head to the actual parent must be exactly the pinned delta.
+        require(prior_report_meta.get("implementation_head") == reported_head,
+                "RECOVERY_REPORTED_HEAD")
+        try:
+            validate_report(prior_report["data"], prior_order_meta, prior_order["data"], order_path)
+        except OAPError as error:
+            require(False, "RECOVERY_VALIDATION_ERROR", error.code)
+        # CRIT-0001 authorizes the parent-mismatch route one-off, for the
+        # exact 058-a report corrected by 058-b only.  No other pair may use
+        # it, even with a fully valid body and a fully proven delta chain.
+        require(new_order["id"] == "058-b" and prior_id == "058-a", "RECOVERY_SCOPE")
+        require(git(repo, "merge-base", "--is-ancestor", reported_head,
+                    implementation_parent, check=False).returncode == 0,
+                "RECOVERY_PARENT_DELTA")
+        chain = git(repo, "rev-list", "--first-parent", "--reverse",
+                    f"{reported_head}..{implementation_parent}").decode().split()
+        require(chain == delta_commits, "RECOVERY_PARENT_DELTA")
+        for delta_commit, delta_path in zip(delta_commits, delta_paths):
+            changed = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r",
+                          delta_commit).decode()
+            require(changed.splitlines() == [delta_path], "RECOVERY_PARENT_DELTA_PATH")
     else:
-        raise OAPError("RECOVERY_PRIOR_REPORT_VALID")
+        require(prior_report_meta.get("implementation_head") == implementation_parent,
+                "RECOVERY_IMPLEMENTATION_PARENT")
+        try:
+            validate_report(prior_report["data"], prior_order_meta, prior_order["data"], order_path)
+        except OAPError as error:
+            require(error.code == recovery.get("validation_error"), "RECOVERY_VALIDATION_ERROR", error.code)
+        else:
+            raise OAPError("RECOVERY_PRIOR_REPORT_VALID")
 
     if transcript_revision is not None:
         require(isinstance(new_order_data, bytes) and isinstance(transcript_report_data, bytes),
@@ -1094,9 +1204,14 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
     # old report path remain frozen; it does not validate report check claims.
     # Transcript ancestry is checked first so a disconnected tree cannot hide
     # behind a copied report path and receive a less-specific history error.
-    check_report_history(repo, publication, require_manifest=True)
-    history_revision = "HEAD" if transcript_revision is None else transcript_revision
-    check_report_history(repo, history_revision, index=transcript_index, require_manifest=True)
+    _RECOVERY_IN_FLIGHT.add(report_path)
+    try:
+        check_report_history(repo, publication, require_manifest=True)
+        pinned_revision = history_revision or (
+            "HEAD" if transcript_revision is None else transcript_revision)
+        check_report_history(repo, pinned_revision, index=transcript_index, require_manifest=True)
+    finally:
+        _RECOVERY_IN_FLIGHT.discard(report_path)
 
     if remote is not None:
         require(remote.repository == new_order["repository"], "RECOVERY_REMOTE_REPOSITORY")
@@ -1667,6 +1782,8 @@ def check_transcript(repo, *, index=False, revision=None, expected_id=None):
         require(path.rsplit("/", 1)[-1] == order_path.rsplit("/", 1)[-1], "REPORT_FILENAME")
         try:
             report = validate_report(data, validated_orders[ident], order_data, order_path)
+            _validate_committed_report(repo, resolved, path, data, order_path, order_data,
+                                       report, report["implementation_head"])
         except OAPError as error:
             if error.code not in FORWARD_RECOVERY_VALIDATION_ERRORS:
                 raise
@@ -1677,6 +1794,11 @@ def check_transcript(repo, *, index=False, revision=None, expected_id=None):
                 candidate_recovery = validated_orders[candidate].get("prior_report_recovery")
                 if isinstance(candidate_recovery, dict) and candidate_recovery.get("prior_id") == ident:
                     links.append(candidate)
+            if error.code == "REPORT_PARENT" and not links:
+                # An ordinary parent mismatch with no exact successor receipt
+                # stays the hard REPORT_PARENT failure; only a receipt-bound
+                # mismatch is quarantine-eligible.
+                raise
             require(len(links) == 1, "RECOVERY_LINKAGE_MISSING")
             proof = prove_forward_report_recovery(
                 repo, links[0], order_data=orders[links[0]][1], order_path=orders[links[0]][0],
@@ -1688,12 +1810,6 @@ def check_transcript(repo, *, index=False, revision=None, expected_id=None):
                                 "publication_commit": proof["publication_commit"],
                                 "report_path": path})
             continue
-        if not index:
-            _validate_committed_report(repo, resolved, path, data, order_path, order_data,
-                                       report, report["implementation_head"])
-        else:
-            _validate_committed_report(repo, resolved, path, data, order_path, order_data,
-                                       report, report["implementation_head"])
         validated_report_ids.append(ident)
     for ident in ordered:
         if ident not in reports:

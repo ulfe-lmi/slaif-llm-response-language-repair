@@ -147,6 +147,34 @@ class ReportHistoryGuard(unittest.TestCase):
                 check_report_history(clone, "HEAD")
             self.assertEqual(caught.exception.code, "REPORT_HISTORY_INCIDENT_SEQUENCE")
 
+    def test_parent_mismatch_without_successor_receipt_fails_closed(self) -> None:
+        self.write_report("000-a-synthetic.md", implementation="0" * 40)
+        head = self.commit("publish report with mismatched head")
+        with self.assertRaises(OAPError) as caught:
+            check_report_history(self.repo, head)
+        self.assertEqual(caught.exception.code, "REPORT_PARENT")
+
+    def test_quarantined_parent_mismatch_report_stays_immutable(self) -> None:
+        source = Path(__file__).resolve().parents[2]
+        if not (source / ".git").exists():
+            self.skipTest("the owned baseline mirror has no Git history")
+        with tempfile.TemporaryDirectory(prefix="oap-real-history-") as temporary:
+            clone = Path(temporary) / "repo"
+            subprocess.run(
+                ["git", "clone", "--no-local", str(source), str(clone)],
+                check=True,
+                capture_output=True,
+            )
+            run_git(clone, "config", "user.name", "Synthetic history test")
+            run_git(clone, "config", "user.email", "synthetic@example.invalid")
+            report = clone / "oap/reports/058-a-gams-retry-provenance.md"
+            report.write_text(report.read_text() + "mutation\n")
+            run_git(clone, "add", str(report.relative_to(clone)))
+            run_git(clone, "commit", "-m", "mutation of quarantined report")
+            with self.assertRaises(OAPError) as caught:
+                check_report_history(clone, "HEAD")
+            self.assertEqual(caught.exception.code, "REPORT_HISTORY_MUTATION")
+
 
 class CachePlanner(unittest.TestCase):
     @staticmethod
