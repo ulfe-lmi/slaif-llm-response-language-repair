@@ -108,6 +108,11 @@ interrupted partial bytes are never rewritten.
 `identical-as-keep`, `both-acceptable`, `adjudicated-both-acceptable`,
 `rechecked`, ...), `instruction_revision`, `attempt_count`,
 `exclusion_reason`, `label_exchange_id`, `verify_exchange_id`.
+Each pointer names the attempt whose parsed response determined that
+stage's result - the successful retry when one succeeded, otherwise
+the final attempt that established the failure; null only when the
+stage dispatched no exchange.  The archive retains EVERY attempt,
+linked by `retry_of`.
 Resume: final decisions are no-ops; transient owned-exchange
 failures (`transport-failure`, `verify-failed`) re-drive with fresh
 attempts.

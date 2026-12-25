@@ -334,6 +334,19 @@ def _make_target(
     )
 
 
+def _exchange_id(queue: T.TeacherQueue, item_id: str, stage: str, number: int) -> str:
+    """The stable exchange ID the queue allocates for
+    (item, stage, attempt number) - mirrors TeacherQueue._attempt."""
+    revision = (
+        queue.label_instruction_revision
+        if stage in ("label", "recheck")
+        else queue.verify_instruction_revision
+    )
+    return T.stable_id(
+        "exchange", T.stable_id("job", item_id, stage, revision), number
+    )
+
+
 class TeacherBase(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="gams057-test-"))
@@ -382,6 +395,69 @@ class TeacherQueueTests(TeacherBase):
         )
         self.assertEqual(decision.verdict, T.DECISION_KEEP)
         self.assertEqual(decision.attempt_count, 2)
+        # The stored pointer is the LATER successful retry, not the
+        # first (malformed) attempt.
+        self.assertEqual(
+            decision.label_exchange_id, _exchange_id(queue, item_id, "label", 2)
+        )
+        self.assertNotEqual(
+            decision.label_exchange_id, _exchange_id(queue, item_id, "label", 1)
+        )
+
+    def test_later_successful_retry_is_stored_pointer_both_stages(self) -> None:
+        """A successful LATER retry determines the stage result: both
+        the label and verification pointers must name the retry that
+        produced the parsed result, and the archived bytes (every
+        attempt plus the ledger) must stay unchanged when the
+        recorded final decision is re-read on the next resume."""
+        item_id = "t-later-retry"
+        slice_text, replacement = "osebni", "osebnih"
+        payload = _payload_string(14, slice_text, [])
+        verify_at = T._corrected_position("verify", item_id)
+        per_item = {
+            (item_id, "label", 1): "not json at all",
+            (item_id, "label", 2): _label_json("REPLACE", replacement),
+            (item_id, "verify", 1): "{broken",
+            (item_id, "verify", 2): _verify_json("necessary", verify_at),
+        }
+        queue, capture, _, archive, _ = self.queue(per_item)
+        target = _make_target(item_id, "grp-0001", slice_text, payload)
+        decision = queue.run_target(target)
+        self.assertEqual(decision.verdict, T.DECISION_REPLACE)
+        self.assertEqual(decision.verifier_verdict, "verified")
+        self.assertEqual(decision.attempt_count, 4)
+        self.assertEqual(
+            decision.label_exchange_id, _exchange_id(queue, item_id, "label", 2)
+        )
+        self.assertEqual(
+            decision.verify_exchange_id, _exchange_id(queue, item_id, "verify", 2)
+        )
+        # Every archived attempt's raw bytes match its ledger record.
+        rows = list(T.ExchangeArchive(archive).rows())
+        completions = [r for r in rows if r.get("outcome") != "dispatched"]
+        self.assertEqual(len(completions), 4)
+        for row in completions:
+            raw = (
+                archive.parent / "attempts" / "train" / row["exchange_id"]
+                / "response.raw"
+            ).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), row["raw_sha256"])
+            self.assertEqual(len(raw), row["raw_length"])
+        # Snapshot every durable byte, then re-run: the recorded final
+        # decision is a no-op that rewrites NOTHING.
+        attempt_root = archive.parent / "attempts" / "train"
+        snapshot = {
+            str(path): path.read_bytes()
+            for path in sorted(attempt_root.rglob("*"))
+            if path.is_file()
+        }
+        archive_bytes = archive.read_bytes()
+        self.assertEqual(queue.run_target(target), decision)
+        self.assertEqual(archive.read_bytes(), archive_bytes)
+        self.assertEqual(len(list(T.ExchangeArchive(archive).rows())), len(rows))
+        for path in sorted(attempt_root.rglob("*")):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), snapshot[str(path)])
 
     def test_malformed_twice_quarantined(self) -> None:
         item_id = "t-malformed-twice"
@@ -400,6 +476,27 @@ class TeacherQueueTests(TeacherBase):
         rows = list(T.ExchangeArchive(archive).rows())
         completions = [r for r in rows if r.get("outcome") != "dispatched"]
         self.assertEqual(len(completions), 2)
+        # Exhausted stage: the pointer is the FINAL attempt that
+        # established the failure, and every raw attempt stays intact
+        # under its ledger record with the retry link preserved.
+        completions.sort(key=lambda r: r["attempt_number"])
+        self.assertEqual(
+            decision.label_exchange_id, completions[-1]["exchange_id"]
+        )
+        self.assertEqual(
+            completions[-1]["exchange_id"], _exchange_id(queue, item_id, "label", 2)
+        )
+        self.assertIsNone(completions[0]["retry_of"])
+        self.assertEqual(
+            completions[-1]["retry_of"], completions[0]["exchange_id"]
+        )
+        for row in completions:
+            raw = (
+                archive.parent / "attempts" / "train" / row["exchange_id"]
+                / "response.raw"
+            ).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), row["raw_sha256"])
+            self.assertEqual(len(raw), row["raw_length"])
 
     def test_transport_failure_never_keep_with_backoff(self) -> None:
         item_id = "t-transport"
@@ -419,6 +516,10 @@ class TeacherQueueTests(TeacherBase):
         # bounded backoffs between them.
         self.assertEqual(decision.attempt_count, 2)
         self.assertEqual(sleeps, [1.0, 4.0])
+        # Exhausted transport retries: pointer at the final attempt.
+        self.assertEqual(
+            decision.label_exchange_id, _exchange_id(queue, item_id, "label", 2)
+        )
 
     def test_rendered_corrected_position_verify_and_adjudicate(self) -> None:
         """The decision mapping compares against the ACTUAL rendered

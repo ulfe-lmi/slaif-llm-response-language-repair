@@ -1012,7 +1012,11 @@ class TeacherQueue:
         """One stage with the bounded retry policy.  Returns
         (parsed|None, status, exchange_ids): status in ``ok`` |
         ``malformed`` | ``failed``; malformed retries ONCE in a fresh
-        request, non-completed outcomes use bounded backoff."""
+        request, non-completed outcomes use bounded backoff.
+        exchange_ids[-1] is the attempt that DETERMINED the stage
+        result: the successful parse, or the final attempt that
+        established the failure; an empty list means no exchange was
+        dispatched (decision pointers use the tail, never the head)."""
         exchange_ids: list[str] = []
         parsed: object = None
         status = "failed"
@@ -1090,7 +1094,7 @@ class TeacherQueue:
                 instruction_revision=self.label_instruction_revision,
                 attempt_count=attempts,
                 exclusion_reason=reason,
-                label_exchange_id=label_exchanges[0] if label_exchanges else None,
+                label_exchange_id=label_exchanges[-1] if label_exchanges else None,
             )
             self._record(target, decision)
             return decision
@@ -1108,7 +1112,7 @@ class TeacherQueue:
                     verifier_verdict="identical-as-keep",
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
-                    label_exchange_id=label_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1121,7 +1125,7 @@ class TeacherQueue:
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
                     exclusion_reason="wider-abstention",
-                    label_exchange_id=label_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1134,7 +1138,7 @@ class TeacherQueue:
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
                     exclusion_reason=f"invalid-replacement:{detail}",
-                    label_exchange_id=label_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1160,8 +1164,8 @@ class TeacherQueue:
                         if verify_status == "malformed"
                         else "verify-failed"
                     ),
-                    label_exchange_id=label_exchanges[0],
-                    verify_exchange_id=verify_exchanges[0] if verify_exchanges else None,
+                    label_exchange_id=label_exchanges[-1],
+                    verify_exchange_id=verify_exchanges[-1] if verify_exchanges else None,
                 )
                 self._record(target, decision)
                 return decision
@@ -1175,8 +1179,8 @@ class TeacherQueue:
                     verifier_verdict="verified",
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
-                    label_exchange_id=label_exchanges[0],
-                    verify_exchange_id=verify_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
+                    verify_exchange_id=verify_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1210,8 +1214,8 @@ class TeacherQueue:
                             verifier_verdict="adjudicated-both-acceptable",
                             instruction_revision=self.label_instruction_revision,
                             attempt_count=attempts,
-                            label_exchange_id=label_exchanges[0],
-                            verify_exchange_id=verify_exchanges[0],
+                            label_exchange_id=label_exchanges[-1],
+                            verify_exchange_id=verify_exchanges[-1],
                         )
                         self._record(target, decision)
                         return decision
@@ -1226,8 +1230,8 @@ class TeacherQueue:
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
                     exclusion_reason=exclusion,
-                    label_exchange_id=label_exchanges[0],
-                    verify_exchange_id=verify_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
+                    verify_exchange_id=verify_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1239,8 +1243,8 @@ class TeacherQueue:
                     verifier_verdict="both-acceptable",
                     instruction_revision=self.label_instruction_revision,
                     attempt_count=attempts,
-                    label_exchange_id=label_exchanges[0],
-                    verify_exchange_id=verify_exchanges[0],
+                    label_exchange_id=label_exchanges[-1],
+                    verify_exchange_id=verify_exchanges[-1],
                 )
                 self._record(target, decision)
                 return decision
@@ -1255,8 +1259,8 @@ class TeacherQueue:
                 instruction_revision=self.label_instruction_revision,
                 attempt_count=attempts,
                 exclusion_reason=exclusion,
-                label_exchange_id=label_exchanges[0],
-                verify_exchange_id=verify_exchanges[0] if verify_exchanges else None,
+                label_exchange_id=label_exchanges[-1],
+                verify_exchange_id=verify_exchanges[-1] if verify_exchanges else None,
             )
             self._record(target, decision)
             return decision
@@ -1270,7 +1274,7 @@ class TeacherQueue:
                 instruction_revision=self.label_instruction_revision,
                 attempt_count=attempts,
                 exclusion_reason="wider-abstention",
-                label_exchange_id=label_exchanges[0],
+                label_exchange_id=label_exchanges[-1],
             )
             self._record(target, decision)
             return decision
@@ -1283,7 +1287,7 @@ class TeacherQueue:
                 instruction_revision=self.label_instruction_revision,
                 attempt_count=attempts,
                 exclusion_reason="uncertain",
-                label_exchange_id=label_exchanges[0],
+                label_exchange_id=label_exchanges[-1],
             )
             self._record(target, decision)
             return decision
@@ -1321,7 +1325,7 @@ class TeacherQueue:
             instruction_revision=self.label_instruction_revision,
             attempt_count=attempts,
             exclusion_reason=exclusion,
-            label_exchange_id=label_exchanges[0],
+            label_exchange_id=label_exchanges[-1],
         )
         self._record(target, decision)
         return decision
