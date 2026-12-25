@@ -578,7 +578,7 @@ class ReportParentQuarantineTests(unittest.TestCase):
         meta.update(
             id=ident,
             title="Synthetic body-invalid quarantine fixture",
-            objective="059",
+            objective=ident[:3],
             pr_mode=pr_mode,
             pr=pr,
             dependencies=["058"],
@@ -592,19 +592,21 @@ class ReportParentQuarantineTests(unittest.TestCase):
             meta["prior_report_recovery"] = receipt
         return data[:begin] + json_bytes(meta) + data[close:]
 
-    def synthetic_prior_report(self, implementation_head, order_path, order_bytes):
+    def synthetic_prior_report(self, implementation_head, order_path, order_bytes,
+                               invalid=True, ident="059-a"):
         report = git(self.repo, "show", f"{A_PUBLICATION}:{A_REPORT_PATH}")
         marker = b"```oap-report\n"
         begin = report.index(marker) + len(marker)
         close = report.index(b"```", begin)
         meta = json.loads(report[begin:close])
         meta.update(
-            id="059-a",
+            id=ident,
             order_path=order_path,
             order_sha256=digest(order_bytes),
             implementation_head=implementation_head,
         )
-        meta["checks"] = [dict(check, sha="33e8d9a") for check in meta["checks"]]
+        if invalid:
+            meta["checks"] = [dict(check, sha="33e8d9a") for check in meta["checks"]]
         return report[:begin] + json_bytes(meta) + report[close:]
 
     def test_body_invalid_prior_report_cannot_be_quarantined(self):
@@ -647,6 +649,49 @@ class ReportParentQuarantineTests(unittest.TestCase):
         self.error(
             "RECOVERY_VALIDATION_ERROR", prove_forward_report_recovery, self.repo, "059-b",
             order_data=corrective, order_path="oap/orders/059-b-synthetic-body-invalid.md",
+        )
+
+    def test_valid_body_wrong_scope_pair_fails_closed(self):
+        order_path = "oap/orders/060-a-synthetic-wrong-scope.md"
+        report_path = "oap/reports/060-a-synthetic-wrong-scope.md"
+        order_bytes = self.synthetic_order("060-a", pr_mode="CREATE_NEW_PR", pr=None, receipt=None)
+        (self.repo / order_path).write_bytes(order_bytes)
+        (self.repo / "oap/active").write_text("060-a\n")
+        code_head = self.commit_paths([order_path, "oap/active"], "Synthetic 060-a implementation")
+        state = self.repo / "research/RESEARCH-STATE.md"
+        state.write_bytes(state.read_bytes() + b"synthetic counter advance\n")
+        counter_head = self.commit_paths(["research/RESEARCH-STATE.md"], "Synthetic counter advance")
+        report_bytes = self.synthetic_prior_report(code_head, order_path, order_bytes,
+                                                   invalid=False, ident="060-a")
+        (self.repo / report_path).write_bytes(report_bytes)
+        publication = self.commit_paths([report_path], "Synthetic 060-a report publication")
+        receipt = {
+            "schema_version": 1,
+            "prior_id": "060-a",
+            "classification": "INVALID_QUARANTINED",
+            "corrective_id": "060-b",
+            "reason": "Synthetic fully proven parent-mismatch pair outside the 058-a scope.",
+            "repository": "ulfe-lmi/slaif-llm-response-language-repair",
+            "branch": "oap/058-gams-retry-provenance",
+            "pr": 65,
+            "report_path": report_path,
+            "order_path": order_path,
+            "publication_commit": publication,
+            "implementation_parent": counter_head,
+            "reported_implementation_head": code_head,
+            "parent_delta_commits": [counter_head],
+            "parent_delta_paths": ["research/RESEARCH-STATE.md"],
+            "validation_error": "REPORT_PARENT",
+            "authority": "Synthetic test authority.",
+            "evidence_scope": "Synthetic wrong-scope quarantine boundary.",
+            "report_sha256": digest(report_bytes),
+            "order_sha256": digest(order_bytes),
+            "report_blob": git(self.repo, "rev-parse", f"{publication}:{report_path}").decode().strip(),
+        }
+        corrective = self.synthetic_order("060-b", pr_mode="AMEND_EXISTING_PR", pr=65, receipt=receipt)
+        self.error(
+            "RECOVERY_SCOPE", prove_forward_report_recovery, self.repo, "060-b",
+            order_data=corrective, order_path="oap/orders/060-b-synthetic-wrong-scope.md",
         )
 
 

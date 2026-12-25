@@ -1166,6 +1166,10 @@ def _historical_report_recovery(repo, new_order, new_order_data, *, remote=None,
             validate_report(prior_report["data"], prior_order_meta, prior_order["data"], order_path)
         except OAPError as error:
             require(False, "RECOVERY_VALIDATION_ERROR", error.code)
+        # CRIT-0001 authorizes the parent-mismatch route one-off, for the
+        # exact 058-a report corrected by 058-b only.  No other pair may use
+        # it, even with a fully valid body and a fully proven delta chain.
+        require(new_order["id"] == "058-b" and prior_id == "058-a", "RECOVERY_SCOPE")
         require(git(repo, "merge-base", "--is-ancestor", reported_head,
                     implementation_parent, check=False).returncode == 0,
                 "RECOVERY_PARENT_DELTA")
